@@ -218,7 +218,7 @@ func (a *ProjectApplication) AddProviders(ctx context.Context, opts ...ProviderO
 			a.logger.WarnContext(ctx, "rejected custom JWK URL", logger.Error(err))
 			return nil, ErrJWKURLNotAllowed
 		}
-		providers = append(providers, &provider.Provider{ProjectID: projectID, Type: provider.TypeCustom, Config: &provider.CustomConfig{JWK: *cfg.jwkURL, CookieFieldName: cfg.cookieFieldName}})
+		providers = append(providers, &provider.Provider{ProjectID: projectID, Type: provider.TypeCustom, Config: &provider.CustomConfig{JWK: *cfg.jwkURL, CookieFieldName: cfg.cookieFieldName, Audience: cfg.audience, Issuer: cfg.issuer}})
 	}
 
 	if cfg.pem != nil {
@@ -230,7 +230,7 @@ func (a *ProjectApplication) AddProviders(ctx context.Context, opts ...ProviderO
 			a.logger.ErrorContext(ctx, "failed to validate PEM", logger.Error(err))
 			return nil, ErrInvalidPemCertificate
 		}
-		providers = append(providers, &provider.Provider{ProjectID: projectID, Type: provider.TypeCustom, Config: &provider.CustomConfig{PEM: *cfg.pem, KeyType: cfg.keyType, CookieFieldName: cfg.cookieFieldName}})
+		providers = append(providers, &provider.Provider{ProjectID: projectID, Type: provider.TypeCustom, Config: &provider.CustomConfig{PEM: *cfg.pem, KeyType: cfg.keyType, CookieFieldName: cfg.cookieFieldName, Audience: cfg.audience, Issuer: cfg.issuer}})
 	}
 
 	if len(providers) == 0 {
@@ -467,8 +467,9 @@ func (a *ProjectApplication) UpdateProvider(ctx context.Context, providerID stri
 		opt(cfg)
 	}
 
-	if cfg.cookieFieldName != nil && prov.Type != provider.TypeCustom {
-		a.logger.ErrorContext(ctx, "cookie field name can only be set for custom providers")
+	customOnly := cfg.cookieFieldName != nil || cfg.audience != nil || cfg.issuer != nil
+	if customOnly && prov.Type != provider.TypeCustom {
+		a.logger.ErrorContext(ctx, "cookie field name, audience and issuer can only be set for custom providers")
 		return ErrProviderMismatch
 	}
 
@@ -483,7 +484,7 @@ func (a *ProjectApplication) UpdateProvider(ctx context.Context, providerID stri
 			a.logger.WarnContext(ctx, "rejected custom JWK URL", logger.Error(err))
 			return ErrJWKURLNotAllowed
 		}
-		custom = &provider.CustomConfig{ProviderID: providerID, JWK: *cfg.jwkURL, CookieFieldName: cfg.cookieFieldName}
+		custom = &provider.CustomConfig{ProviderID: providerID, JWK: *cfg.jwkURL}
 	}
 
 	if cfg.openfortPublishableKey != nil && prov.Type != provider.TypeOpenfort {
@@ -504,11 +505,14 @@ func (a *ProjectApplication) UpdateProvider(ctx context.Context, providerID stri
 			a.logger.ErrorContext(ctx, "failed to validate PEM", logger.Error(err))
 			return ErrInvalidPemCertificate
 		}
-		custom = &provider.CustomConfig{ProviderID: providerID, PEM: *cfg.pem, KeyType: cfg.keyType, CookieFieldName: cfg.cookieFieldName}
+		custom = &provider.CustomConfig{ProviderID: providerID, PEM: *cfg.pem, KeyType: cfg.keyType}
 	}
 
-	if cfg.cookieFieldName != nil && custom == nil {
-		custom = &provider.CustomConfig{ProviderID: providerID, CookieFieldName: cfg.cookieFieldName}
+	if customOnly && custom == nil {
+		custom = &provider.CustomConfig{ProviderID: providerID}
+	}
+	if custom != nil {
+		custom.CookieFieldName, custom.Audience, custom.Issuer = cfg.cookieFieldName, cfg.audience, cfg.issuer
 	}
 
 	switch {

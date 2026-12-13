@@ -246,3 +246,57 @@ func TestEncryptionPart_RejectedOnReadsWith2FA_HTTP(t *testing.T) {
 	expect(t, "session without an OTP code", p.do(http.MethodPost, "/project/encryption-session", p.apiKey,
 		map[string]any{"encryption_part": p.part, "user_id": user}), http.StatusPreconditionRequired, "OTP_MISSING")
 }
+
+func TestProvider_AudienceAndIssuer_HTTP(t *testing.T) {
+	p := newUserProject(t)
+	path := "/project/providers/" + p.providerID
+	user := "user-" + uuid.NewString()
+	asUserWith := func(aud string) reply {
+		signed, err := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+			"sub": user, "aud": aud, "iss": "https://issuer.example.com", "exp": time.Now().Add(time.Hour).Unix(),
+		}).SignedString(p.signer)
+		if err != nil {
+			t.Fatalf("sign token: %v", err)
+		}
+		return p.do(http.MethodGet, "/shares", "", nil,
+			"X-API-Key", p.apiKey, "X-Auth-Provider", "custom", "Authorization", "Bearer "+signed)
+	}
+
+	expect(t, "token before any check", asUserWith("other-app"), http.StatusNotFound, "SH_NOT_FOUND")
+	expect(t, "set audience and issuer", p.do(http.MethodPut, path, p.apiKey,
+		map[string]any{"audience": "my-app", "issuer": "https://issuer.example.com"}), http.StatusOK, "")
+	reloaded := p.do(http.MethodGet, path, p.apiKey, nil)
+	if reloaded.str("audience") != "my-app" || reloaded.str("issuer") != "https://issuer.example.com" || reloaded.str("pem") == "" {
+		t.Fatalf("provider after update = %v, want audience, issuer and the PEM kept", reloaded.Body)
+	}
+	expect(t, "token for another audience", asUserWith("other-app"), http.StatusUnauthorized, "")
+	expect(t, "token for the configured audience", asUserWith("my-app"), http.StatusNotFound, "SH_NOT_FOUND")
+
+	expect(t, "clear audience", p.do(http.MethodPut, path, p.apiKey, map[string]any{"audience": ""}), http.StatusOK, "")
+	if got := p.do(http.MethodGet, path, p.apiKey, nil); got.str("audience") != "" || got.str("issuer") == "" {
+		t.Fatalf("provider after clearing audience = %v, want only the issuer", got.Body)
+	}
+	expect(t, "token for another audience after clearing", asUserWith("other-app"), http.StatusNotFound, "SH_NOT_FOUND")
+
+	tooLong := strings.Repeat("a", 256)
+	expect(t, "audience over 255 characters", p.do(http.MethodPut, path, p.apiKey, map[string]any{"audience": tooLong}),
+		http.StatusBadRequest, "PV_CFG_INVALID")
+}
+
+func TestAddProviders_AudienceAndIssuer_HTTP(t *testing.T) {
+	c, apiKey, _ := registerProject(t, newClient(t))
+	_, pubPEM := newSigner(t)
+	res := c.do(http.MethodPost, "/project/providers", apiKey, map[string]any{"providers": map[string]any{"custom": map[string]any{
+		"pem": pubPEM, "key_type": "rsa", "audience": "my-app", "issuer": "https://issuer.example.com",
+	}}})
+	expect(t, "add custom provider", res, http.StatusOK, "")
+	providers, _ := res.Body["providers"].([]any)
+	if len(providers) != 1 {
+		t.Fatalf("add custom provider: %v, want one provider", res.Body)
+	}
+	providerID, _ := providers[0].(map[string]any)["provider_id"].(string)
+	got := c.do(http.MethodGet, "/project/providers/"+providerID, apiKey, nil)
+	if got.str("audience") != "my-app" || got.str("issuer") != "https://issuer.example.com" {
+		t.Fatalf("provider = %v, want the audience and issuer it was added with", got.Body)
+	}
+}

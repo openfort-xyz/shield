@@ -23,6 +23,22 @@ func WithCustomCookieFieldName(cookieFieldName string) ProviderOption {
 	}
 }
 
+// WithCustomAudience sets the aud claim custom-provider tokens must carry; an
+// empty value removes the check.
+func WithCustomAudience(audience string) ProviderOption {
+	return func(c *providerConfig) {
+		c.audience = &audience
+	}
+}
+
+// WithCustomIssuer sets the iss claim custom-provider tokens must carry; an
+// empty value removes the check.
+func WithCustomIssuer(issuer string) ProviderOption {
+	return func(c *providerConfig) {
+		c.issuer = &issuer
+	}
+}
+
 func WithOpenfort(openfortProjectID string) ProviderOption {
 	return func(c *providerConfig) {
 		c.openfortPublishableKey = &openfortProjectID
@@ -33,6 +49,8 @@ type providerConfig struct {
 	jwkURL                 *string
 	pem                    *string
 	cookieFieldName        *string
+	audience               *string
+	issuer                 *string
 	keyType                provider.KeyType
 	openfortPublishableKey *string
 }

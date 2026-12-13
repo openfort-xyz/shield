@@ -33,6 +33,19 @@ func validCookieFieldName(name *string) bool {
 	return name == nil || utf8.RuneCountInString(*name) <= maxCookieFieldNameLength
 }
 
+// maxClaimLength is the width, in characters, of the audience and issuer
+// columns.
+const maxClaimLength = 255
+
+func validClaims(audience, issuer *string) bool {
+	for _, v := range []*string{audience, issuer} {
+		if v != nil && utf8.RuneCountInString(*v) > maxClaimLength {
+			return false
+		}
+	}
+	return true
+}
+
 // New creates a new project handler
 func New(app *projectapp.ProjectApplication) *Handler {
 	return &Handler{
@@ -221,6 +234,10 @@ func (h *Handler) AddProviders(w http.ResponseWriter, r *http.Request) {
 		api.RespondWithError(w, api.ErrCookieFieldNameTooLong)
 		return
 	}
+	if req.Providers.Custom != nil && !validClaims(req.Providers.Custom.Audience, req.Providers.Custom.Issuer) {
+		api.RespondWithError(w, api.ErrProviderClaimTooLong)
+		return
+	}
 
 	providers, err := h.app.AddProviders(ctx, h.parser.fromAddProvidersRequest(&req)...)
 	if err != nil {
@@ -374,6 +391,10 @@ func (h *Handler) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 		api.RespondWithError(w, api.ErrCookieFieldNameTooLong)
 		return
 	}
+	if !validClaims(req.Audience, req.Issuer) {
+		api.RespondWithError(w, api.ErrProviderClaimTooLong)
+		return
+	}
 
 	var opts []projectapp.ProviderOption
 	if req.JWK != "" {
@@ -391,6 +412,7 @@ func (h *Handler) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 	if req.CookieFieldName != nil {
 		opts = append(opts, projectapp.WithCustomCookieFieldName(*req.CookieFieldName))
 	}
+	opts = append(opts, claimOptions(req.Audience, req.Issuer)...)
 
 	err = h.app.UpdateProvider(ctx, providerID, opts...)
 	if err != nil {

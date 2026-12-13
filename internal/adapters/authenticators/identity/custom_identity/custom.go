@@ -42,7 +42,7 @@ func (c *CustomIdentityFactory) Identify(ctx context.Context, token string) (aut
 	case c.config.PEM != "" && c.config.KeyType != provider.KeyTypeUnknown:
 		externalUserID, err = c.validatePEM(token)
 	case c.config.JWK != "":
-		externalUserID, err = jwk.ValidateTenant(token, c.config.JWK)
+		externalUserID, err = jwk.ValidateTenant(token, c.config.JWK, c.claimChecks()...)
 	default:
 		return authentication.Identity{}, domainErrors.ErrProviderMisconfigured
 	}
@@ -61,6 +61,19 @@ func (c *CustomIdentityFactory) GetCookieFieldName() string {
 	return *c.config.CookieFieldName
 }
 
+// claimChecks returns the aud and iss checks the provider is configured with.
+// A provider without them accepts any aud and iss.
+func (c *CustomIdentityFactory) claimChecks() []jwt.ParserOption {
+	var opts []jwt.ParserOption
+	if c.config.Audience != nil && *c.config.Audience != "" {
+		opts = append(opts, jwt.WithAudience(*c.config.Audience))
+	}
+	if c.config.Issuer != nil && *c.config.Issuer != "" {
+		opts = append(opts, jwt.WithIssuer(*c.config.Issuer))
+	}
+	return opts
+}
+
 func (c *CustomIdentityFactory) validatePEM(token string) (string, error) {
 	keyFunc, validMethods, err := getKeyFuncFromPEM([]byte(c.config.PEM), c.config.KeyType)
 
@@ -69,7 +82,8 @@ func (c *CustomIdentityFactory) validatePEM(token string) (string, error) {
 		return "", err
 	}
 
-	parsed, err := jwt.Parse(token, keyFunc, jwt.WithValidMethods(validMethods), jwt.WithExpirationRequired())
+	opts := append(c.claimChecks(), jwt.WithValidMethods(validMethods), jwt.WithExpirationRequired())
+	parsed, err := jwt.Parse(token, keyFunc, opts...)
 	if err != nil {
 		return "", err
 	}

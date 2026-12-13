@@ -68,6 +68,8 @@ type CustomProvider struct {
 	JWK             string  `json:"jwk,omitempty"`
 	PEM             string  `json:"pem,omitempty"`
 	CookieFieldName *string `json:"cookie_field_name,omitempty"`
+	Audience        *string `json:"audience,omitempty"`
+	Issuer          *string `json:"issuer,omitempty"`
 	KeyType         KeyType `json:"key_type,omitempty"`
 }
 
@@ -99,6 +101,8 @@ type GetProviderResponse struct {
 	JWK             string  `json:"jwk,omitempty"`
 	PEM             string  `json:"pem,omitempty"`
 	CookieFieldName *string `json:"cookie_field_name,omitempty"`
+	Audience        *string `json:"audience,omitempty"`
+	Issuer          *string `json:"issuer,omitempty"`
 	KeyType         KeyType `json:"key_type,omitempty"`
 }
 
@@ -107,6 +111,8 @@ type UpdateProviderRequest struct {
 	JWK             string  `json:"jwk,omitempty"`
 	PEM             string  `json:"pem,omitempty"`
 	CookieFieldName *string `json:"cookie_field_name,omitempty"`
+	Audience        *string `json:"audience,omitempty"`
+	Issuer          *string `json:"issuer,omitempty"`
 	KeyType         KeyType `json:"key_type,omitempty"`
 }
 
