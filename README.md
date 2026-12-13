@@ -185,11 +185,12 @@ Users are automatically associated with a project based on the provided API key.
   - No request body required.
   - Mandatory header `Authorization` with access token and `X-API-Key` with project's api key
   - Mandatory header `X-Auth-Provider` and optional `X-Openfort-Provider` and `X-Openfort-Token-Type` for user authentication
-  - Optional headers `X-Encryption-Part` and `X-Encryption-Session` to specify encryption details.
+  - On 2FA projects, deleting a project-encrypted share needs `X-Encryption-Session`: either the session of an OTP-verified read of that share, or the session that registered it. Either authorizes one delete within one minute.
 - **Response:**
   - **Success:** HTTP `204 No Content` indicating the share was successfully deleted.
   - **Failure:**
     - `404 Not Found` if the share does not exist.
+    - `428 Precondition Required` (`OTP_MISSING`) on a 2FA project without the session above.
     - `500 Internal Server Error` for any server-side issues.
 
 - **How it Works:**
