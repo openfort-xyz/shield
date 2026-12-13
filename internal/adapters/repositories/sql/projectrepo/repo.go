@@ -171,7 +171,7 @@ func (r *repository) Delete(ctx context.Context, projectID string) error {
 // HardDelete permanently wipes the project and every row that belongs to it.
 // The shld_projects delete fires the DB ON DELETE CASCADEs (providers,
 // openfort/custom providers, users, external users, shares, keychains,
-// encryption parts, notifications, rate limits). Two tables are unreachable
+// encryption parts, notifications, OTP contact bindings, rate limits). Two tables are unreachable
 // by the cascade and are deleted explicitly first:
 //   - shld_passkey_references: its FK to shld_shares lost ON DELETE CASCADE
 //     in migration 20250908164256 and would block the cascade;

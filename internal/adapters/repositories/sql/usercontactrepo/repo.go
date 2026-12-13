@@ -33,7 +33,7 @@ func (r *repository) Save(ctx context.Context, contactInfo *usercontact.UserCont
 	r.logger.InfoContext(ctx, "saving user contact information", slog.String("external user ID", contactInfo.ExternalUserID))
 
 	dbContactInfo := r.parser.toDatabase(contactInfo)
-	err := r.db.Create(dbContactInfo).Error
+	err := r.db.WithContext(ctx).Create(dbContactInfo).Error
 	if err != nil {
 		r.logger.ErrorContext(ctx, "error saving user contact information", logger.Error(err))
 		return err
@@ -42,11 +42,11 @@ func (r *repository) Save(ctx context.Context, contactInfo *usercontact.UserCont
 	return nil
 }
 
-func (r *repository) GetByUserID(ctx context.Context, userID string) (*usercontact.UserContact, error) {
+func (r *repository) GetByUserID(ctx context.Context, projectID, userID string) (*usercontact.UserContact, error) {
 	r.logger.InfoContext(ctx, "selecting user contact information by user ID", slog.String("external user ID", userID))
 
 	dbContact := &UserContact{}
-	err := r.db.Where("external_user_id = ?", userID).First(dbContact).Error
+	err := r.db.WithContext(ctx).Where("project_id = ? AND external_user_id = ?", projectID, userID).First(dbContact).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, domainErrors.ErrUserContactNotFound
@@ -58,10 +58,10 @@ func (r *repository) GetByUserID(ctx context.Context, userID string) (*userconta
 	return r.parser.toDomain(dbContact), nil
 }
 
-func (r *repository) DeleteByUserID(ctx context.Context, userID string) error {
+func (r *repository) DeleteByUserID(ctx context.Context, projectID, userID string) error {
 	r.logger.InfoContext(ctx, "deleting user contact information by user ID", slog.String("external user ID", userID))
 
-	err := r.db.Where("external_user_id = ?", userID).Delete(&UserContact{}).Error
+	err := r.db.WithContext(ctx).Where("project_id = ? AND external_user_id = ?", projectID, userID).Delete(&UserContact{}).Error
 	if err != nil {
 		r.logger.ErrorContext(ctx, "error deleting user contact information by user ID", logger.Error(err))
 		return err
