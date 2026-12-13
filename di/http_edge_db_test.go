@@ -246,3 +246,29 @@ func TestEncryptionPart_RejectedOnReadsWith2FA_HTTP(t *testing.T) {
 	expect(t, "session without an OTP code", p.do(http.MethodPost, "/project/encryption-session", p.apiKey,
 		map[string]any{"encryption_part": p.part, "user_id": user}), http.StatusPreconditionRequired, "OTP_MISSING")
 }
+
+func TestShareDelete_RequiresRegisteringSessionWith2FA_HTTP(t *testing.T) {
+	// A signup OTP sends nothing, but the notifier must be configured.
+	t.Setenv("RESEND_API_KEY", "re_unused")
+	t.Setenv("RESEND_FROM_EMAIL", "otp@example.com")
+	t.Setenv("RESEND_EMAIL_SENDER_NAME", "Shield")
+	t.Setenv("SMS_API_KEY", "unused")
+	p := newUserProject(t)
+	user := "user-" + uuid.NewString()
+	expect(t, "enable 2FA", p.do(http.MethodPost, "/project/enable-2fa", p.apiKey, nil), http.StatusOK, "")
+	expect(t, "signup OTP", p.do(http.MethodPost, "/project/otp", p.apiKey,
+		map[string]any{"user_id": user, "dangerously_skip_verification": true}), http.StatusOK, "")
+	minted := p.do(http.MethodPost, "/project/encryption-session", p.apiKey,
+		map[string]any{"encryption_part": p.part, "user_id": user})
+	expect(t, "signup session", minted, http.StatusOK, "")
+	session := minted.str("session_id")
+
+	expect(t, "register with the signup session", p.asUser(t, http.MethodPost, "/shares", user, map[string]any{
+		"secret": "project-secret", "entropy": "project", "encryption_session": session, "reference": "wallet",
+	}), http.StatusCreated, "")
+	expect(t, "delete without a session", p.asUser(t, http.MethodDelete, "/shares/wallet", user, nil),
+		http.StatusPreconditionRequired, "OTP_MISSING")
+	expect(t, "delete with the registering session",
+		p.asUser(t, http.MethodDelete, "/shares/wallet", user, nil, "X-Encryption-Session", session),
+		http.StatusNoContent, "")
+}

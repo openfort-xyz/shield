@@ -172,3 +172,75 @@ func TestTwoFactor_BindsCodesAndSessionsToTheConfiguredProvider(t *testing.T) {
 		t.Fatalf("session with matching provider after rejected use: %v", err)
 	}
 }
+
+// On 2FA projects, deleting a project-encrypted share follows the
+// recovery-change rule: it needs the session of a verified read of that share
+// or of the registration that created it.
+func TestTwoFactor_ShareDeleteRequiresVerifiedSession(t *testing.T) {
+	apps := New(t)
+	p, part := apps.Seed2FAProject(t)
+	user := apps.NewUser(t, p)
+	ctx := user.Context()
+	preregister := func(ref string, entropy share.Entropy) {
+		t.Helper()
+		var opts []shareapp.Option
+		if entropy == share.EntropyProject {
+			opts = append(opts, shareapp.WithEncryptionPart(part), shareapp.AsPreregistration())
+		}
+		if err := apps.Share.RegisterShare(ctx, &share.Share{Secret: "secret-" + ref, Entropy: entropy, Reference: &ref}, opts...); err != nil {
+			t.Fatalf("register %s: %v", ref, err)
+		}
+	}
+	first, second := "first-wallet", "second-wallet"
+	preregister(first, share.EntropyProject)
+	preregister(second, share.EntropyProject)
+
+	if err := apps.Share.DeleteShare(ctx, &first); !errors.Is(err, shareapp.ErrOTPVerificationRequired) {
+		t.Fatalf("delete without session: %v", err)
+	}
+	replacement := &share.Share{Secret: "client-encrypted", Entropy: share.EntropyUser, Reference: &first}
+	if err := apps.Share.RegisterShare(ctx, replacement); !errors.Is(err, shareapp.ErrShareAlreadyExists) {
+		t.Fatalf("register over the kept share: %v", err)
+	}
+
+	session := apps.OTPSession(t, p, part, user.ExternalID, "user@example.com")
+	if _, err := apps.Share.GetShareByReference(ctx, first, shareapp.WithEncryptionSession(session)); err != nil {
+		t.Fatalf("read share with OTP: %v", err)
+	}
+	change := shareapp.WithRecoveryChangeSession(session)
+	if err := apps.Share.DeleteShare(ctx, &second, change); !errors.Is(err, shareapp.ErrInvalidEncryptionSession) {
+		t.Fatalf("delete a different share with the approval: %v", err)
+	}
+	if err := apps.Share.DeleteShare(ctx, &first, change); err != nil {
+		t.Fatalf("delete after verified read: %v", err)
+	}
+	if err := apps.Share.DeleteShare(ctx, &second, change); !errors.Is(err, shareapp.ErrOTPVerificationRequired) {
+		t.Fatalf("reuse delete approval: %v", err)
+	}
+
+	projectCtx := ProjectContext(p)
+	if err := apps.Project.GenerateOTP(projectCtx, user.ExternalID, true, nil, nil, ""); err != nil {
+		t.Fatalf("request signup session: %v", err)
+	}
+	signup, err := apps.Project.RegisterEncryptionSession(projectCtx, part, user.ExternalID, nil, "")
+	if err != nil {
+		t.Fatalf("create signup session: %v", err)
+	}
+	rolledBack := "rolled-back-wallet"
+	if err := apps.Share.RegisterShare(ctx, &share.Share{Secret: "new", Entropy: share.EntropyProject, Reference: &rolledBack},
+		shareapp.WithEncryptionSession(signup)); err != nil {
+		t.Fatalf("register with signup session: %v", err)
+	}
+	if err := apps.Share.DeleteShare(ctx, &second, shareapp.WithRecoveryChangeSession(signup)); !errors.Is(err, shareapp.ErrInvalidEncryptionSession) {
+		t.Fatalf("delete an older share with the registering session: %v", err)
+	}
+	if err := apps.Share.DeleteShare(ctx, &rolledBack, shareapp.WithRecoveryChangeSession(signup)); err != nil {
+		t.Fatalf("roll back registration: %v", err)
+	}
+
+	userEntropy := "user-entropy-wallet"
+	preregister(userEntropy, share.EntropyUser)
+	if err := apps.Share.DeleteShare(ctx, &userEntropy); err != nil {
+		t.Fatalf("delete user-entropy share without session: %v", err)
+	}
+}

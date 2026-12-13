@@ -89,6 +89,15 @@ func (a *ShareApplication) RegisterShare(ctx context.Context, shr *share.Share, 
 		return fromDomainError(err)
 	}
 
+	// Let the registering session delete this share version, so a client can
+	// roll back a registration whose follow-up steps failed.
+	if opt.sessionPolicy == factories.OTPOrSignup && opt.encryptionSession != nil {
+		if err := a.encryptionFactory.GrantRecoveryChange(ctx, *opt.encryptionSession, shr.ID, shr.Secret); err != nil {
+			// The share is stored; failing here would hide that from the caller.
+			a.logger.ErrorContext(ctx, "failed to grant rollback of registered share", logger.Error(err))
+		}
+	}
+
 	return nil
 }
 
@@ -458,7 +467,11 @@ func (a *ShareApplication) decryptRecoveryShare(ctx context.Context, projectID s
 	return nil
 }
 
-func (a *ShareApplication) DeleteShare(ctx context.Context, reference *string) error {
+// DeleteShare removes a share. On 2FA projects a project-encrypted share
+// follows the recovery-change rule: the caller needs the session of an
+// OTP-verified read of this share version, or of the registration that
+// created it.
+func (a *ShareApplication) DeleteShare(ctx context.Context, reference *string, opts ...Option) error {
 	a.logger.InfoContext(ctx, "deleting share")
 	usrID := contexter.GetUserID(ctx)
 
@@ -466,6 +479,25 @@ func (a *ShareApplication) DeleteShare(ctx context.Context, reference *string) e
 	if err != nil {
 		a.logger.ErrorContext(ctx, "failed to get share by user ID", logger.Error(err))
 		return fromDomainError(err)
+	}
+
+	if shr.RequiresEncryption() {
+		project, err := a.getProject(ctx, contexter.GetProjectID(ctx))
+		if err != nil {
+			return fromDomainError(err)
+		}
+		if project.Enable2FA {
+			var opt options
+			for _, o := range opts {
+				o(&opt)
+			}
+			if opt.recoveryChangeSession == "" {
+				return ErrOTPVerificationRequired
+			}
+			if err := a.encryptionFactory.ConsumeRecoveryChange(ctx, opt.recoveryChangeSession, shr.ID, shr.Secret); err != nil {
+				return fromDomainError(err)
+			}
+		}
 	}
 
 	err = a.shareRepo.Delete(ctx, shr.ID)
