@@ -14,12 +14,13 @@ func Validate(token string, jwkURLs []string) (string, error) {
 }
 
 // ValidateTenant checks token against a tenant-supplied JWK URL, fetched only
-// under the tenant policy (see CheckTenantURL and AllowedHostsEnv).
-func ValidateTenant(token string, jwkURL string) (string, error) {
+// under the tenant policy (see CheckTenantURL and AllowedHostsEnv). opts add
+// claim checks such as jwt.WithAudience.
+func ValidateTenant(token string, jwkURL string, opts ...jwt.ParserOption) (string, error) {
 	if err := CheckTenantURL(jwkURL); err != nil {
 		return "", err
 	}
-	return validate(tenantSets, token, []string{jwkURL})
+	return validate(tenantSets, token, []string{jwkURL}, opts...)
 }
 
 // asymmetricMethods excludes HMAC: an oct key in a published JWK set is a
@@ -31,13 +32,14 @@ var asymmetricMethods = []string{
 	"EdDSA",
 }
 
-func validate(sets *keySets, token string, jwkURLs []string) (string, error) {
+func validate(sets *keySets, token string, jwkURLs []string, opts ...jwt.ParserOption) (string, error) {
 	k, err := sets.get(jwkURLs)
 	if err != nil {
 		return "", err
 	}
 
-	parsed, err := jwt.Parse(token, k.Keyfunc, jwt.WithValidMethods(asymmetricMethods), jwt.WithExpirationRequired())
+	opts = append(opts, jwt.WithValidMethods(asymmetricMethods), jwt.WithExpirationRequired())
+	parsed, err := jwt.Parse(token, k.Keyfunc, opts...)
 	if err != nil {
 		return "", ErrInvalidToken
 	}

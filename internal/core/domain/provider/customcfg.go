@@ -5,7 +5,11 @@ type CustomConfig struct {
 	JWK             string
 	PEM             string
 	CookieFieldName *string
-	KeyType         KeyType
+	// Audience and Issuer, when set and non-empty, must match the token's
+	// aud and iss claims.
+	Audience *string
+	Issuer   *string
+	KeyType  KeyType
 }
 
 type KeyType int8

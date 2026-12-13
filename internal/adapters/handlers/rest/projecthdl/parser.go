@@ -64,6 +64,10 @@ func (p *parser) fromAddProvidersRequest(req *AddProvidersRequest) []projectapp.
 		opts = append(opts, projectapp.WithCustomCookieFieldName(*req.Providers.Custom.CookieFieldName))
 	}
 
+	if req.Providers.Custom != nil {
+		opts = append(opts, claimOptions(req.Providers.Custom.Audience, req.Providers.Custom.Issuer)...)
+	}
+
 	return opts
 }
 
@@ -110,9 +114,31 @@ func (p *parser) toGetProviderResponse(prov *provider.Provider) *GetProviderResp
 		resp.JWK = prov.Config.(*provider.CustomConfig).JWK
 		resp.PEM = prov.Config.(*provider.CustomConfig).PEM
 		resp.CookieFieldName = prov.Config.(*provider.CustomConfig).CookieFieldName
+		resp.Audience = nonEmpty(prov.Config.(*provider.CustomConfig).Audience)
+		resp.Issuer = nonEmpty(prov.Config.(*provider.CustomConfig).Issuer)
 		resp.KeyType = p.mapKeyTypeToResponse[prov.Config.(*provider.CustomConfig).KeyType]
 	case provider.TypeUnknown:
 	}
 
 	return resp
+}
+
+// claimOptions maps the custom provider's aud and iss settings; nil leaves
+// a setting unchanged.
+func claimOptions(audience, issuer *string) []projectapp.ProviderOption {
+	var opts []projectapp.ProviderOption
+	if audience != nil {
+		opts = append(opts, projectapp.WithCustomAudience(*audience))
+	}
+	if issuer != nil {
+		opts = append(opts, projectapp.WithCustomIssuer(*issuer))
+	}
+	return opts
+}
+
+func nonEmpty(s *string) *string {
+	if s == nil || *s == "" {
+		return nil
+	}
+	return s
 }

@@ -84,6 +84,11 @@ Users are automatically associated with a project based on the provided API key.
   - To let tenants use an internal or plain-HTTP JWK host (for example an auth
     service on the same private network), the operator lists it in
     `JWK_ALLOWED_HOSTS` as comma-separated `host` or `host:port` entries.
+  - Optional `audience` and `issuer` (at most 255 characters each): when set,
+    tokens must carry a matching `aud` and an equal `iss`, or they are rejected
+    with `401`. Set them whenever the JWK set signs tokens for other
+    applications too, as shared identity providers do. Send an empty string on
+    update to remove a check.
 
 **Important Notes:**
 - The `X-Auth-Provider` header is mandatory for the Shares API to specify which authentication method is being used.
@@ -302,7 +307,9 @@ Users are automatically associated with a project based on the provided API key.
         "custom": {
           "jwk": "custom_jwk",
           "pem": "custom_pem",
-          "key_type": "rsa"
+          "key_type": "rsa",
+          "audience": "your-app-id",
+          "issuer": "https://issuer.example.com"
         }
       }
     }

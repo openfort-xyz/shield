@@ -98,6 +98,8 @@ func (p *parser) toDatabaseCustomProvider(prov *provider.CustomConfig) *Provider
 		PEM:             pem,
 		KeyType:         keyType,
 		CookieFieldName: cookieFieldName,
+		Audience:        prov.Audience,
+		Issuer:          prov.Issuer,
 	}
 }
 
@@ -106,6 +108,12 @@ func (p *parser) toUpdateCustomProviderMap(prov *provider.CustomConfig) map[stri
 
 	if prov.CookieFieldName != nil {
 		updates["cookie_field_name"] = *prov.CookieFieldName
+	}
+	if prov.Audience != nil {
+		updates["audience"] = *prov.Audience
+	}
+	if prov.Issuer != nil {
+		updates["issuer"] = *prov.Issuer
 	}
 
 	if prov.JWK != "" {
@@ -148,5 +156,7 @@ func (p *parser) toDomainCustomProvider(prov *ProviderCustom) *provider.CustomCo
 		PEM:             pem,
 		KeyType:         keyType,
 		CookieFieldName: &cookieFieldName,
+		Audience:        prov.Audience,
+		Issuer:          prov.Issuer,
 	}
 }

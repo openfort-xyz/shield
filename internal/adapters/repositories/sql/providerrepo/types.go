@@ -43,6 +43,8 @@ type ProviderCustom struct {
 	JWKUrl          *string  `gorm:"column:jwk_url"`
 	PEM             *string  `gorm:"column:pem_cert"`
 	CookieFieldName *string  `gorm:"column:cookie_field_name"`
+	Audience        *string  `gorm:"column:audience"`
+	Issuer          *string  `gorm:"column:issuer"`
 	KeyType         *KeyType `gorm:"column:key_type"`
 }
 
