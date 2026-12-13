@@ -489,3 +489,31 @@ func TestOTP_FailedDeliveryKeepsExistingContact(t *testing.T) {
 		t.Errorf("%d messages delivered to %s, want 0", len(sent), other)
 	}
 }
+
+// Contact bindings belong to a project: the same external user ID in another
+// project neither inherits nor removes this project's binding.
+func TestOTP_ContactBindingIsPerProject(t *testing.T) {
+	apps := New(t)
+	p, _ := apps.Seed2FAProject(t)
+	other, _ := apps.Seed2FAProject(t)
+	alice := apps.NewUser(t, p)
+	own, foreign, third := "alice@example.com", "someone@example.com", "third@example.com"
+
+	apps.RequestEmailOTP(t, other, alice.ExternalID, foreign)
+	apps.RequestEmailOTP(t, p, alice.ExternalID, own)
+	if err := apps.Project.GenerateOTP(ProjectContext(p), alice.ExternalID, false, &third, nil, ""); !errors.Is(err, projectapp.ErrUserContactInformationMismatch) {
+		t.Errorf("GenerateOTP to %s in alice's project: err = %v, want %v", third, err, projectapp.ErrUserContactInformationMismatch)
+	}
+
+	// A failed first delivery in a third project drops only that project's new binding.
+	p3, _ := apps.Seed2FAProject(t)
+	apps.Notifier.Fail = errProviderRejected
+	if err := apps.Project.GenerateOTP(ProjectContext(p3), alice.ExternalID, false, &third, nil, ""); !errors.Is(err, errProviderRejected) {
+		t.Fatalf("GenerateOTP in the third project: err = %v, want %v", err, errProviderRejected)
+	}
+	apps.Notifier.Fail = nil
+	if err := apps.Project.GenerateOTP(ProjectContext(p), alice.ExternalID, false, &foreign, nil, ""); !errors.Is(err, projectapp.ErrUserContactInformationMismatch) {
+		t.Errorf("GenerateOTP to %s after the failed delivery elsewhere: err = %v, want %v", foreign, err, projectapp.ErrUserContactInformationMismatch)
+	}
+	apps.RequestEmailOTP(t, p, alice.ExternalID, own)
+}

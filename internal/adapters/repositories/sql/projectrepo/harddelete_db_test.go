@@ -31,7 +31,7 @@ func requireDB(t *testing.T) *sql.Client {
 // seedShieldProject inserts a project with the full graph of dependent rows:
 // provider (+openfort child), user, external user, share WITH a passkey
 // reference (the FK that blocks the DB cascade), keychain, encryption part,
-// notification, rate limit and a shamir migration record.
+// notification, OTP contact binding, rate limit and a shamir migration record.
 func seedShieldProject(t *testing.T, client *sql.Client, projectID string) {
 	t.Helper()
 
@@ -60,6 +60,7 @@ func seedShieldProject(t *testing.T, client *sql.Client, projectID string) {
 	exec(`INSERT INTO shld_encryption_parts (id, project_id, part) VALUES (?, ?, ?)`, uuid.NewString(), projectID, "db-part")
 	exec(`INSERT INTO shld_notifications (project_id, external_user_id, notif_type, price, sent_at) VALUES (?, ?, 'SMS', 0.1, now())`,
 		projectID, externalUserID)
+	exec(`INSERT INTO shld_user_contacts (project_id, external_user_id, email) VALUES (?, ?, 'email-hash')`, projectID, externalUserID)
 	exec(`INSERT INTO shld_rate_limit (project_id, email_requests_per_hour, sms_requests_per_hour) VALUES (?, 120, 2)`, projectID)
 	exec(`INSERT INTO shld_shamir_migrations (id, project_id, success) VALUES (?, ?, true)`, uuid.NewString(), projectID)
 }
@@ -80,6 +81,7 @@ func countShieldProjectRows(t *testing.T, client *sql.Client, projectID string) 
 		"shld_encryption_parts":   `SELECT count(*) FROM shld_encryption_parts WHERE project_id = ?`,
 		"shld_notifications":      `SELECT count(*) FROM shld_notifications WHERE project_id = ?`,
 		"shld_rate_limit":         `SELECT count(*) FROM shld_rate_limit WHERE project_id = ?`,
+		"shld_user_contacts":      `SELECT count(*) FROM shld_user_contacts WHERE project_id = ?`,
 		"shld_shamir_migrations":  `SELECT count(*) FROM shld_shamir_migrations WHERE project_id = ?`,
 	}
 	counts := map[string]int64{}

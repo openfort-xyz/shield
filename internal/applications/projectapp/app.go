@@ -246,19 +246,19 @@ func (a *ProjectApplication) AddProviders(ctx context.Context, opts ...ProviderO
 }
 
 // verifyAndSaveUserContacts checks the contact against the one bound to the
-// user, binding it when there is none. The bool reports whether this call
+// user in the project, binding it when there is none. The bool reports whether this call
 // bound it.
-func (a *ProjectApplication) verifyAndSaveUserContacts(ctx context.Context, userID string, email *string, phone *string) (bool, error) {
+func (a *ProjectApplication) verifyAndSaveUserContacts(ctx context.Context, projectID, userID string, email *string, phone *string) (bool, error) {
 	if email != nil {
 		emailHash := sha512.Sum512([]byte(*email))
 		emailHashStr := fmt.Sprintf("%x", emailHash)
 
-		userContactInfo, err := a.userContactRepo.GetByUserID(ctx, userID)
+		userContactInfo, err := a.userContactRepo.GetByUserID(ctx, projectID, userID)
 		switch {
 		case err != nil && !errors.Is(err, domainErrors.ErrUserContactNotFound):
 			return false, err
 		case errors.Is(err, domainErrors.ErrUserContactNotFound):
-			if err := a.userContactRepo.Save(ctx, &usercontact.UserContact{ExternalUserID: userID, Email: emailHashStr}); err != nil {
+			if err := a.userContactRepo.Save(ctx, &usercontact.UserContact{ProjectID: projectID, ExternalUserID: userID, Email: emailHashStr}); err != nil {
 				return false, err
 			}
 			return true, nil
@@ -269,12 +269,12 @@ func (a *ProjectApplication) verifyAndSaveUserContacts(ctx context.Context, user
 		phoneHash := sha512.Sum512([]byte(*phone))
 		phoneHashStr := fmt.Sprintf("%x", phoneHash)
 
-		userContactInfo, err := a.userContactRepo.GetByUserID(ctx, userID)
+		userContactInfo, err := a.userContactRepo.GetByUserID(ctx, projectID, userID)
 		switch {
 		case err != nil && !errors.Is(err, domainErrors.ErrUserContactNotFound):
 			return false, err
 		case errors.Is(err, domainErrors.ErrUserContactNotFound):
-			if err := a.userContactRepo.Save(ctx, &usercontact.UserContact{ExternalUserID: userID, Phone: phoneHashStr}); err != nil {
+			if err := a.userContactRepo.Save(ctx, &usercontact.UserContact{ProjectID: projectID, ExternalUserID: userID, Phone: phoneHashStr}); err != nil {
 				return false, err
 			}
 			return true, nil
@@ -367,7 +367,7 @@ func (a *ProjectApplication) GenerateOTP(ctx context.Context, userID string, ski
 
 	// Before an OTP exists, so a contact other than the bound one never
 	// receives or replaces one.
-	contactCreated, err := a.verifyAndSaveUserContacts(ctx, userID, email, phone)
+	contactCreated, err := a.verifyAndSaveUserContacts(ctx, projectID, userID, email, phone)
 	if err != nil {
 		return err
 	}
@@ -377,7 +377,7 @@ func (a *ProjectApplication) GenerateOTP(ctx context.Context, userID string, ski
 		// The contact got no OTP, so it has not earned the binding, and
 		// keeping it would lock the user out of correcting a mistyped one.
 		if contactCreated {
-			if delErr := a.userContactRepo.DeleteByUserID(ctx, userID); delErr != nil {
+			if delErr := a.userContactRepo.DeleteByUserID(ctx, projectID, userID); delErr != nil {
 				err = errors.Join(err, delErr)
 			}
 		}
