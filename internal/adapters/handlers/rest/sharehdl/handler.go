@@ -332,8 +332,10 @@ func (h *Handler) UpdateShare(w http.ResponseWriter, r *http.Request) {
 // @Param X-Auth-Provider header string true "Auth Provider"
 // @Param X-Openfort-Provider header string false "Openfort Provider"
 // @Param X-Openfort-Token-Type header string false "Openfort Token Type"
+// @Param X-Encryption-Session header string false "Session of an OTP-verified read of the share (2FA projects)"
 // @Success 204 "Description: Share deleted successfully"
 // @Failure 404 "Description: Not Found"
+// @Failure 428 "Description: OTP verification required"
 // @Failure 500 "Description: Internal Server Error"
 // @Router /shares [delete]
 func (h *Handler) DeleteShare(w http.ResponseWriter, r *http.Request) {
@@ -347,7 +349,11 @@ func (h *Handler) DeleteShare(w http.ResponseWriter, r *http.Request) {
 		reference = &arg
 	}
 
-	err := h.app.DeleteShare(ctx, reference)
+	var opts []shareapp.Option
+	if session := r.Header.Get(EncryptionSessionHeader); session != "" {
+		opts = append(opts, shareapp.WithRecoveryChangeSession(session))
+	}
+	err := h.app.DeleteShare(ctx, reference, opts...)
 	if err != nil {
 		api.RespondWithError(w, fromApplicationError(err))
 		return

@@ -912,6 +912,7 @@ func TestShareApplication_RegisterShare(t *testing.T) {
 		if withSession != "" {
 			encryptionPartsRepo.On("Get", mock.Anything, share.EncryptionSessionKey("sessionID")).Return(withSession, nil)
 			encryptionPartsRepo.On("Delete", mock.Anything, share.EncryptionSessionKey("sessionID")).Return(nil)
+			encryptionPartsRepo.On("Set", mock.Anything, "recovery-change:sessionID", mock.Anything).Return(nil)
 		}
 	}
 
@@ -1179,6 +1180,29 @@ func TestShareApplication_DeleteShare(t *testing.T) {
 				shareRepo.On("GetByUserID", mock.Anything, "user_id").Return(&share.Share{ID: "share-id"}, nil)
 				shareRepo.On("Delete", mock.Anything, mock.Anything).Return(errors.New("repository error"))
 			},
+		},
+		{
+			name:    "project-encrypted share without 2FA",
+			wantErr: nil,
+			mock: func() {
+				shareRepo.ExpectedCalls = nil
+				projectRepo.ExpectedCalls = nil
+				shareRepo.On("GetByReferenceForProjectAndUserID", mock.Anything, reference, "project_id", "user_id").Return(&share.Share{ID: "share-id", Entropy: share.EntropyProject}, nil)
+				projectRepo.On("Get", mock.Anything, "project_id").Return(&project.Project{ID: "project_id", Enable2FA: false}, nil)
+				shareRepo.On("Delete", mock.Anything, "share-id").Return(nil)
+			},
+			reference: &reference,
+		},
+		{
+			name:    "project-encrypted share on 2FA project without session",
+			wantErr: ErrOTPVerificationRequired,
+			mock: func() {
+				shareRepo.ExpectedCalls = nil
+				projectRepo.ExpectedCalls = nil
+				shareRepo.On("GetByReferenceForProjectAndUserID", mock.Anything, reference, "project_id", "user_id").Return(&share.Share{ID: "share-id", Entropy: share.EntropyProject}, nil)
+				projectRepo.On("Get", mock.Anything, "project_id").Return(&project.Project{ID: "project_id", Enable2FA: true}, nil)
+			},
+			reference: &reference,
 		},
 	}
 
