@@ -24,8 +24,13 @@ import (
 
 // httpTransport wraps the default transport with OTel instrumentation so
 // outbound calls to the Openfort IAM API become client spans and propagate
-// the trace context via W3C headers.
-var httpTransport = otelhttp.NewTransport(http.DefaultTransport)
+// the trace context via W3C headers. Every call goes to one host, so it keeps
+// more than the default 2 idle connections per host.
+var httpTransport = func() http.RoundTripper {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.MaxIdleConnsPerHost = 64
+	return otelhttp.NewTransport(t)
+}()
 
 type OpenfortIdentityFactory struct {
 	publishableKey string
