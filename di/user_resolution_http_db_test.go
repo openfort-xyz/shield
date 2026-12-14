@@ -147,6 +147,11 @@ func TestLogin_IgnoresLinkFromAnotherProject_HTTP(t *testing.T) {
 	dbtest.Exec(t, db, `INSERT INTO shld_external_users (id, user_id, external_user_id, provider_id) VALUES (?, ?, ?, ?)`,
 		uuid.NewString(), aUser, bUser, b.providerID)
 
+	if got := a.do(http.MethodPost, "/user", a.apiKey,
+		map[string]any{"external_user_id": bUser, "provider_id": b.providerID}); got.Status != http.StatusNotFound {
+		t.Errorf("A resolves its link to B's provider: got %d %v, want 404", got.Status, got.Body)
+	}
+
 	expect(t, "B's user registers a share", b.asUser(t, http.MethodPost, "/shares", bUser, map[string]any{
 		"secret": "b-secret", "entropy": "project", "encryption_part": b.part,
 	}), http.StatusCreated, "")
