@@ -82,7 +82,7 @@ func (r *repository) Create(ctx context.Context, shr *share.Share) error {
 }
 
 func (r *repository) sharesForKeychain(ctx context.Context, keychainID string) *gorm.DB {
-	return r.db.WithContext(ctx).Preload("PasskeyReference").
+	return r.db.WithContext(ctx).Joins("PasskeyReference").
 		Joins("JOIN shld_keychains ON shld_keychains.id = shld_shares.keychain_id AND shld_keychains.user_id = shld_shares.user_id").
 		Where("shld_shares.keychain_id = ? AND shld_keychains.deleted_at IS NULL", keychainID).
 		Order(oldestShareFirst)
@@ -154,7 +154,7 @@ func (r *repository) GetByReferenceForProjectAndUserID(ctx context.Context, refe
 	r.logger.InfoContext(ctx, "getting share by reference for user", slog.String("reference", reference), slog.String("project_id", projectID))
 
 	dbShr := &Share{}
-	err := r.db.Preload("PasskeyReference").
+	err := r.db.Joins("PasskeyReference").
 		Joins("JOIN shld_users ON shld_shares.user_id = shld_users.id").
 		Where(normalizedReference+" = ? AND shld_users.project_id = ? AND shld_shares.user_id = ?", shareReference(&reference), projectID, userID).
 		Where("shld_shares.deleted_at IS NULL").
@@ -175,7 +175,7 @@ func (r *repository) GetByUserID(ctx context.Context, userID string) (*share.Sha
 	r.logger.InfoContext(ctx, "getting share", slog.String("user_id", userID))
 
 	dbShr := &Share{}
-	err := r.db.Preload("PasskeyReference").Where("user_id = ? AND keychain_id is NULL", userID).Order(oldestShareFirst).First(dbShr).Error
+	err := r.db.Joins("PasskeyReference").Where("user_id = ? AND keychain_id is NULL", userID).Order(oldestShareFirst).First(dbShr).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, domainErrors.ErrShareNotFound
@@ -203,7 +203,7 @@ func (r *repository) ListProjectIDAndEntropy(ctx context.Context, projectID stri
 	r.logger.InfoContext(ctx, "listing shares", slog.String("project_id", projectID))
 
 	var dbShares []*Share
-	err := r.db.Preload("PasskeyReference").Joins("JOIN shld_users ON shld_shares.user_id = shld_users.id").
+	err := r.db.Joins("PasskeyReference").Joins("JOIN shld_users ON shld_shares.user_id = shld_users.id").
 		Joins("JOIN shld_projects ON shld_users.project_id = shld_projects.id").
 		Where("shld_projects.id = ?", projectID).
 		Where("shld_shares.entropy = ?", r.parser.mapDomainEntropy[entropy]).
