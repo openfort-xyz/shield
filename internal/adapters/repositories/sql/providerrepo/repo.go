@@ -103,8 +103,13 @@ func (r *repository) checked(ctx context.Context, projectID string, check projec
 func (r *repository) GetByProjectAndType(ctx context.Context, projectID string, providerType provider.Type) (*provider.Provider, error) {
 	r.logger.InfoContext(ctx, "getting provider", slog.String("project_id", projectID), slog.String("provider_type", providerType.String()))
 
+	// The type picks the one config table that can match, so join only that.
+	config := "Custom"
+	if providerType == provider.TypeOpenfort {
+		config = "Openfort"
+	}
 	dbProv := Provider{}
-	err := r.db.Preload("Custom").Preload("Openfort").Where("project_id = ? AND type = ?", projectID, r.parser.mapProviderTypeToDatabase[providerType]).First(&dbProv).Error
+	err := r.db.Joins(config).Where("shld_providers.project_id = ? AND shld_providers.type = ?", projectID, r.parser.mapProviderTypeToDatabase[providerType]).First(&dbProv).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, domainErrors.ErrProviderNotFound
