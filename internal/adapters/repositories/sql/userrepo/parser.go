@@ -17,12 +17,3 @@ func (p *parser) toDomain(u *User) *user.User {
 		ProjectID: u.ProjectID,
 	}
 }
-
-func (p *parser) toDomainExternalUser(u ExternalUser) *user.ExternalUser {
-	return &user.ExternalUser{
-		ID:             u.ID,
-		UserID:         u.UserID,
-		ExternalUserID: u.ExternalUserID,
-		ProviderID:     u.ProviderID,
-	}
-}

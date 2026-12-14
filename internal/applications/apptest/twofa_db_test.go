@@ -10,10 +10,9 @@ import (
 	"github.com/openfort-xyz/shield/pkg/contexter"
 )
 
-// Share routes authenticate through authmdw, which puts the project from the
-// API-key cache into the request context. Once 2FA is enabled, an encryption
-// session registered without an OTP must be refused even while that cache
-// entry still says 2FA is off.
+// Share routes authenticate against the project in the API-key cache. Once 2FA
+// is enabled, an encryption session registered without an OTP must be refused
+// even while that cache entry still says 2FA is off.
 func TestEnable2FA_CachedProjectDoesNotSkipOTP(t *testing.T) {
 	tests := []struct {
 		name string
@@ -49,11 +48,10 @@ func TestEnable2FA_CachedProjectDoesNotSkipOTP(t *testing.T) {
 			if err := apps.Project.Enable2FA(ProjectContext(p)); err != nil {
 				t.Fatalf("Enable2FA: %v", err)
 			}
-			cached, err := apps.ProjectSvc.GetByAPIKey(context.Background(), p.APIKey)
-			if err != nil {
+			if _, err := apps.ProjectSvc.GetByAPIKey(context.Background(), p.APIKey); err != nil {
 				t.Fatalf("GetByAPIKey after enabling 2FA: %v", err)
 			}
-			ctx := contexter.WithExternalUserID(contexter.WithProject(UserContext(p), cached), "external-user")
+			ctx := contexter.WithExternalUserID(UserContext(p), "external-user")
 
 			if err := tt.read(apps, ctx, session); !errors.Is(err, shareapp.ErrOTPVerificationRequired) {
 				t.Errorf("read with a session registered before 2FA: err = %v, want %v", err, shareapp.ErrOTPVerificationRequired)

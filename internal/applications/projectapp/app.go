@@ -703,7 +703,7 @@ func (a *ProjectApplication) registerEncryptionKey(ctx context.Context, projectI
 		return "", ErrInternal
 	}
 
-	reconstructionStrategy := a.encryptionFactory.CreateReconstructionStrategy(true)
+	reconstructionStrategy := a.encryptionFactory.CreateReconstructionStrategy()
 	storedPart, projectPart, err := reconstructionStrategy.Split(key)
 	if err != nil {
 		a.logger.Error("failed to split encryption key", logger.Error(err))

@@ -32,7 +32,6 @@ import (
 	"github.com/openfort-xyz/shield/internal/core/services/sharesvc"
 	"github.com/openfort-xyz/shield/internal/core/services/usersvc"
 	"github.com/openfort-xyz/shield/pkg/otp"
-	"time"
 )
 
 // Injectors from wire.go:
@@ -364,20 +363,14 @@ func ProvideRESTServer() (*rest.Server, error) {
 
 // wire.go:
 
-type clockImpl struct{}
-
-func (c clockImpl) Now() time.Time {
-	return time.Now()
-}
-
 // Two different function which return same struct under different interfaces
 // because wire quires this. At compile time it expects to receive exact interface from exact package
 func ProvideOTPClock() otp.Clock {
-	return clockImpl{}
+	return &otp.RealClock{}
 }
 
 func ProvideProjectClock() projectapp.Clock {
-	return clockImpl{}
+	return &otp.RealClock{}
 }
 
 func ProvideOnboardingTrackerConfig() otp.OnboardingTrackerConfig {

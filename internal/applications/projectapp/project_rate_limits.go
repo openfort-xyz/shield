@@ -9,21 +9,9 @@ type Clock interface {
 	Now() time.Time
 }
 
-type RealClock struct{}
-
-func NewRealClock() RealClock {
-	return RealClock{}
-}
-
-func (c *RealClock) Now() time.Time {
-	return time.Now()
-}
-
 type RequestTracker struct {
 	mu       sync.RWMutex
 	requests map[string]*ProjectRequestData
-	cleanup  chan struct{}
-	done     chan struct{}
 	clock    Clock
 }
 
@@ -35,8 +23,6 @@ type ProjectRequestData struct {
 func NewRequestTracker(clock Clock) *RequestTracker {
 	rt := &RequestTracker{
 		requests: make(map[string]*ProjectRequestData),
-		cleanup:  make(chan struct{}),
-		done:     make(chan struct{}),
 		clock:    clock,
 	}
 
@@ -68,38 +54,9 @@ func (rt *RequestTracker) TrackRequest(projectID string, rateLimit int64) bool {
 	return true
 }
 
-func (rt *RequestTracker) GetRequestCount(projectID string) int64 {
-	rt.mu.RLock()
-	defer rt.mu.RUnlock()
-
-	data, exists := rt.requests[projectID]
-	if !exists {
-		return 0
-	}
-
-	now := rt.clock.Now()
-	currentWindow := time.Date(now.Year(), now.Month(), now.Day(), now.Hour(), 0, 0, 0, now.Location())
-
-	if data.window.Before(currentWindow) {
-		return 0
-	}
-
-	return data.count
-}
-
 func (rt *RequestTracker) cleanupWorker() {
-	ticker := time.NewTicker(1 * time.Minute)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ticker.C:
-			rt.cleanupOldEntries()
-		case <-rt.cleanup:
-			rt.cleanupOldEntries()
-		case <-rt.done:
-			return
-		}
+	for range time.Tick(time.Minute) {
+		rt.cleanupOldEntries()
 	}
 }
 
@@ -115,8 +72,4 @@ func (rt *RequestTracker) cleanupOldEntries() {
 			delete(rt.requests, projectID)
 		}
 	}
-}
-
-func (rt *RequestTracker) Close() {
-	close(rt.done)
 }

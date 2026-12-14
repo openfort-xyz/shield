@@ -51,10 +51,6 @@ type Clock interface {
 
 type RealClock struct{}
 
-func NewRealClock() RealClock {
-	return RealClock{}
-}
-
 func (c *RealClock) Now() time.Time {
 	return time.Now()
 }
@@ -343,19 +339,4 @@ func (s *InMemoryOTPService) createRandomOTP() (string, error) {
 	}
 
 	return fmt.Sprintf("%09d", randomNumber.Int64()), nil
-}
-
-// HTTPError represents an HTTP error with status code and message
-type HTTPError struct {
-	Status  int
-	Message string
-}
-
-func (e *HTTPError) Error() string {
-	return fmt.Sprintf("HTTP %d: %s", e.Status, e.Message)
-}
-
-// StatusCode returns the HTTP status code
-func (e *HTTPError) StatusCode() int {
-	return e.Status
 }

@@ -48,34 +48,6 @@ func (r *repository) Get(ctx context.Context, userID string) (*user.User, error)
 	return r.parser.toDomain(dbUsr), nil
 }
 
-func (r *repository) FindExternalBy(ctx context.Context, opts ...repositories.Option) ([]*user.ExternalUser, error) {
-	r.logger.InfoContext(ctx, "finding external user")
-
-	options := &options{
-		query: make(map[string]interface{}),
-	}
-	for _, opt := range opts {
-		opt(options)
-	}
-
-	var dbExtUsrs []ExternalUser
-	err := r.db.Where(options.query).Find(&dbExtUsrs).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return []*user.ExternalUser{}, nil
-		}
-		r.logger.ErrorContext(ctx, "error finding external user", logger.Error(err))
-		return nil, err
-	}
-
-	extUsrs := make([]*user.ExternalUser, len(dbExtUsrs))
-	for i, dbExtUsr := range dbExtUsrs {
-		extUsrs[i] = r.parser.toDomainExternalUser(dbExtUsr)
-	}
-
-	return extUsrs, nil
-}
-
 func (r *repository) GetOrCreate(ctx context.Context, projectID, externalUserID, providerID string) (*user.User, error) {
 	r.logger.InfoContext(ctx, "getting or creating user by external user ID and provider ID")
 

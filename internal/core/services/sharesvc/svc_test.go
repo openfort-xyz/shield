@@ -68,7 +68,7 @@ func TestCreateShare(t *testing.T) {
 		t.Fatalf("Failed to generate random string: %v", err)
 	}
 
-	reconstructor := encryptionFactory.CreateReconstructionStrategy(true)
+	reconstructor := encryptionFactory.CreateReconstructionStrategy()
 	storedPart, projectPart, err := reconstructor.Split(key)
 	if err != nil {
 		t.Fatalf("failed to generate encryption key: %v", err)

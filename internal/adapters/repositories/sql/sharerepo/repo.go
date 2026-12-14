@@ -81,22 +81,6 @@ func (r *repository) Create(ctx context.Context, shr *share.Share) error {
 	return nil
 }
 
-func (r *repository) Get(ctx context.Context, shareID string) (*share.Share, error) {
-	r.logger.InfoContext(ctx, "getting share", slog.String("id", shareID))
-
-	dbShr := &Share{}
-	err := r.db.Preload("PasskeyReference").Where("id = ?", shareID).First(dbShr).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, domainErrors.ErrShareNotFound
-		}
-		r.logger.ErrorContext(ctx, "error getting share", logger.Error(err))
-		return nil, err
-	}
-
-	return r.parser.toDomain(dbShr), nil
-}
-
 func (r *repository) sharesForKeychain(ctx context.Context, keychainID string) *gorm.DB {
 	return r.db.WithContext(ctx).Preload("PasskeyReference").
 		Joins("JOIN shld_keychains ON shld_keychains.id = shld_shares.keychain_id AND shld_keychains.user_id = shld_shares.user_id").

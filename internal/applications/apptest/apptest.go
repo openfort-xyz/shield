@@ -84,7 +84,7 @@ func NewWithShareRepo(t *testing.T, wrap func(repositories.ShareRepository) repo
 		Share: shareapp.New(shareSvc, shareRepo, projectRepo, userRepo, keychainRepo, factory),
 		Project: projectapp.New(projectSvc, projectRepo, nil, providerrepo.New(client), shareRepo, notificationsrepo.New(client),
 			usercontactrepo.New(client), factory, encryptionPartsRepo, otpSvc, notifier,
-			projectapp.NewRequestTracker(&projectapp.RealClock{})),
+			projectapp.NewRequestTracker(otpClock)),
 		ProjectSvc:  projectSvc,
 		ProjectRepo: projectRepo,
 		ShareRepo:   shareRepo,

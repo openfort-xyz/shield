@@ -78,29 +78,6 @@ func Decrypt(encrypted, key string) (string, error) {
 	return string(plaintext), nil
 }
 
-func SplitEncryptionKey(key string) (string, string, error) {
-	rawKey, err := base64.StdEncoding.DecodeString(key)
-	if err != nil {
-		return "", "", err
-	}
-
-	shares, err := sss.Split(2, 2, rawKey)
-	if err != nil {
-		return "", "", err
-	}
-
-	if len(shares) != 2 {
-		return "", "", errors.New("expected 2 shares")
-	}
-
-	subset := make([][]byte, 0)
-	for _, share := range shares {
-		subset = append(subset, share)
-	}
-
-	return base64.StdEncoding.EncodeToString(subset[0]), base64.StdEncoding.EncodeToString(subset[1]), nil
-}
-
 func ReconstructEncryptionKey(part1, part2 string) (string, error) {
 	rawPart1, err := base64.StdEncoding.DecodeString(part1)
 	if err != nil {

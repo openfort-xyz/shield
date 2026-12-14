@@ -45,7 +45,7 @@ func (a *ProjectApplication) PrepareEncryptionKeyRotation(ctx context.Context, c
 			if err != nil {
 				return nil, err
 			}
-			storedPart, projectPart, err := a.encryptionFactory.CreateReconstructionStrategy(true).Split(newKey)
+			storedPart, projectPart, err := a.encryptionFactory.CreateReconstructionStrategy().Split(newKey)
 			if err != nil {
 				return nil, err
 			}
@@ -97,7 +97,7 @@ func (a *ProjectApplication) CommitEncryptionKeyRotation(ctx context.Context, cu
 				return nil, ErrRotationExpired
 			}
 
-			strategy := a.encryptionFactory.CreateReconstructionStrategy(true)
+			strategy := a.encryptionFactory.CreateReconstructionStrategy()
 			newKey, err := strategy.Reconstruct(state.Pending.Part, project.ProjectPart(newPart))
 			if err != nil || !cypher.VerifyKeyCheck(newKey, string(state.Pending.KeyCheck)) {
 				return nil, ErrInvalidEncryptionPart
@@ -134,7 +134,7 @@ func (a *ProjectApplication) CommitEncryptionKeyRotation(ctx context.Context, cu
 // proves it: against the key check, or for keys without one by decrypting
 // every project share (a project with no shares has nothing to protect).
 func (a *ProjectApplication) verifiedCurrentKey(ctx context.Context, state project.EncryptionKeyRotation, part project.ProjectPart, loadShares func() ([]project.EncryptedShare, error)) (string, error) {
-	key, err := a.encryptionFactory.CreateReconstructionStrategy(true).Reconstruct(state.Current.Part, part)
+	key, err := a.encryptionFactory.CreateReconstructionStrategy().Reconstruct(state.Current.Part, part)
 	if err != nil {
 		return "", ErrInvalidEncryptionPart
 	}
@@ -168,7 +168,7 @@ func (a *ProjectApplication) matchesKey(stored project.StoredPart, part project.
 	if check == nil {
 		return false
 	}
-	key, err := a.encryptionFactory.CreateReconstructionStrategy(true).Reconstruct(stored, part)
+	key, err := a.encryptionFactory.CreateReconstructionStrategy().Reconstruct(stored, part)
 	return err == nil && cypher.VerifyKeyCheck(key, string(*check))
 }
 
