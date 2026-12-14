@@ -92,3 +92,21 @@ func TestProjectAuthenticator_EmptyStoredSecretRefusesAnySecret(t *testing.T) {
 		t.Fatal("an empty stored secret hash accepted an arbitrary secret")
 	}
 }
+
+func TestProjectAuthenticator_RotationInvalidatesVerifiedSecret(t *testing.T) {
+	secret, hash := secretAndHash(t, 3)
+	_, rotated := secretAndHash(t, 4)
+	auth := func(stored string) error {
+		repo := new(projectmockrepo.MockProjectRepository)
+		repo.On("GetByAPIKey", mock.Anything, "key").Return(&project.Project{ID: "project", APIKey: "key", APISecret: stored}, nil)
+		_, err := NewProjectAuthenticator(repo, "key", secret).Authenticate(context.Background())
+		return err
+	}
+
+	if err := auth(*hash); err != nil {
+		t.Fatalf("first authentication: %v", err)
+	}
+	if err := auth(*rotated); err == nil {
+		t.Fatal("a verified secret was accepted after rotation replaced its stored hash")
+	}
+}
