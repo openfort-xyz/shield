@@ -49,25 +49,9 @@ func (m *MockProviderRepository) Delete(ctx context.Context, projectID, provider
 	return args.Error(0)
 }
 
-func (m *MockProviderRepository) GetCustom(ctx context.Context, providerID string) (*provider.CustomConfig, error) {
-	args := m.Mock.Called(ctx, providerID)
-	if args.Get(0) == nil {
-		return nil, args.Error(1)
-	}
-	return args.Get(0).(*provider.CustomConfig), args.Error(1)
-}
-
 func (m *MockProviderRepository) UpdateCustom(ctx context.Context, projectID string, prov *provider.CustomConfig, check project.CheckAPISecretFunc) error {
 	args := m.Mock.Called(ctx, projectID, prov, check)
 	return args.Error(0)
-}
-
-func (m *MockProviderRepository) GetOpenfort(ctx context.Context, providerID string) (*provider.OpenfortConfig, error) {
-	args := m.Mock.Called(ctx, providerID)
-	if args.Get(0) == nil {
-		return nil, args.Error(1)
-	}
-	return args.Get(0).(*provider.OpenfortConfig), args.Error(1)
 }
 
 func (m *MockProviderRepository) UpdateOpenfort(ctx context.Context, projectID string, prov *provider.OpenfortConfig, check project.CheckAPISecretFunc) error {

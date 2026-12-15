@@ -17,10 +17,10 @@ type plainBuilder struct {
 	databasePart           project.StoredPart
 	keyCheck               *project.KeyCheck
 	projectRepo            repositories.ProjectRepository
-	reconstructionStrategy strategies.ReconstructionStrategy
+	reconstructionStrategy strategies.Reconstructor
 }
 
-func NewEncryptionKeyBuilder(repo repositories.ProjectRepository, reconstructionStrategy strategies.ReconstructionStrategy) builders.EncryptionKeyBuilder {
+func NewEncryptionKeyBuilder(repo repositories.ProjectRepository, reconstructionStrategy strategies.Reconstructor) builders.EncryptionKeyBuilder {
 	return &plainBuilder{
 		projectRepo:            repo,
 		reconstructionStrategy: reconstructionStrategy,

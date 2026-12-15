@@ -18,10 +18,6 @@ type ProviderRepository interface {
 	GetByProjectAndType(ctx context.Context, projectID string, providerType provider.Type) (*provider.Provider, error)
 	List(ctx context.Context, projectID string) ([]*provider.Provider, error)
 	Delete(ctx context.Context, projectID, providerID string, check project.CheckAPISecretFunc) error
-
-	GetCustom(ctx context.Context, providerID string) (*provider.CustomConfig, error)
 	UpdateCustom(ctx context.Context, projectID string, provider *provider.CustomConfig, check project.CheckAPISecretFunc) error
-
-	GetOpenfort(ctx context.Context, providerID string) (*provider.OpenfortConfig, error)
 	UpdateOpenfort(ctx context.Context, projectID string, provider *provider.OpenfortConfig, check project.CheckAPISecretFunc) error
 }

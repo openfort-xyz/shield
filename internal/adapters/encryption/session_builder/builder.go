@@ -22,11 +22,11 @@ type sessionBuilder struct {
 	keyCheck               *project.KeyCheck
 	encryptionPartsRepo    repositories.EncryptionPartsRepository
 	projectRepo            repositories.ProjectRepository
-	reconstructionStrategy strategies.ReconstructionStrategy
+	reconstructionStrategy strategies.Reconstructor
 	sessionPolicy          factories.EncryptionSessionPolicy
 }
 
-func NewEncryptionKeyBuilder(encryptionPartsRepo repositories.EncryptionPartsRepository, projectRepository repositories.ProjectRepository, reconstructionStrategy strategies.ReconstructionStrategy, sessionPolicy factories.EncryptionSessionPolicy) builders.EncryptionKeyBuilder {
+func NewEncryptionKeyBuilder(encryptionPartsRepo repositories.EncryptionPartsRepository, projectRepository repositories.ProjectRepository, reconstructionStrategy strategies.Reconstructor, sessionPolicy factories.EncryptionSessionPolicy) builders.EncryptionKeyBuilder {
 	return &sessionBuilder{
 		encryptionPartsRepo:    encryptionPartsRepo,
 		projectRepo:            projectRepository,

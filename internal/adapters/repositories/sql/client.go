@@ -32,7 +32,9 @@ func New(cfg *Config) (*Client, error) {
 		PreferSimpleProtocol: true,
 	})
 
-	db, err := gorm.Open(dialector, &gorm.Config{Logger: newGormLogger(os.Stdout)})
+	// Standalone writes are single statements; multi-statement writes use
+	// explicit transactions, so GORM's implicit BEGIN/COMMIT only adds round trips.
+	db, err := gorm.Open(dialector, &gorm.Config{Logger: newGormLogger(os.Stdout), SkipDefaultTransaction: true})
 	if err != nil {
 		return nil, err
 	}

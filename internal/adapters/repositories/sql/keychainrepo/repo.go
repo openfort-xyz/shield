@@ -91,15 +91,3 @@ func (r *repository) GetByUserID(ctx context.Context, userID string) (*keychain.
 
 	return r.parser.toDomain(dbKeychain), nil
 }
-
-func (r *repository) Delete(ctx context.Context, keychainID string) error {
-	r.logger.InfoContext(ctx, "deleting keychain", slog.String("id", keychainID))
-
-	err := r.db.Delete(&Keychain{}, keychainID).Error
-	if err != nil {
-		r.logger.ErrorContext(ctx, "error deleting keychain", logger.Error(err))
-		return err
-	}
-
-	return nil
-}

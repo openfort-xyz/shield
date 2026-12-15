@@ -35,8 +35,3 @@ func (m *MockKeychainRepository) GetByUserID(ctx context.Context, userID string)
 
 	return args.Get(0).(*keychain.Keychain), args.Error(1)
 }
-
-func (m *MockKeychainRepository) Delete(ctx context.Context, keychainID string) error {
-	args := m.Called(ctx, keychainID)
-	return args.Error(0)
-}

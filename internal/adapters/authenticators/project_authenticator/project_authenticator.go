@@ -2,8 +2,10 @@ package projauth
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/openfort-xyz/shield/internal/core/domain/authentication"
@@ -30,10 +32,18 @@ type ProjectAuthenticator struct {
 	// allowDisabled lets a disabled project through; only project deletion
 	// uses it, so the Openfort API can purge a disabled project.
 	allowDisabled bool
-	// verifiedHash is the stored hash the secret last matched, so
-	// authenticating again costs no bcrypt unless the secret changed.
-	verifiedHash string
 }
+
+// verified holds SHA-256 of (stored hash, secret) pairs that passed bcrypt, so
+// a secret costs one bcrypt per process, not one per request. A rotated secret
+// has a new stored hash and misses. Failures are never stored.
+var (
+	verifiedMu sync.Mutex
+	verified   = map[[sha256.Size]byte]struct{}{}
+)
+
+// ponytail: cleared when full; an LRU if one process ever sees more live secrets.
+const maxVerified = 10_000
 
 var errNoPendingAPISecret = errors.New("no unexpired pending API secret")
 
@@ -115,13 +125,22 @@ func (a *ProjectAuthenticator) Authenticate(ctx context.Context) (*authenticatio
 		return nil, errNoPendingAPISecret
 	}
 
-	if a.verifiedHash == "" || hash != a.verifiedHash {
+	key := sha256.Sum256([]byte(hash + "\x00" + a.apiSecret))
+	verifiedMu.Lock()
+	_, ok = verified[key]
+	verifiedMu.Unlock()
+	if !ok {
 		err = bcrypt.CompareHashAndPassword([]byte(hash), project.APISecretBytes(a.apiSecret))
 		if err != nil {
 			a.logger.Log(ctx, a.secretMissLevel, "failed to authenticate api secret", logger.Error(err))
 			return nil, err
 		}
-		a.verifiedHash = hash
+		verifiedMu.Lock()
+		if len(verified) >= maxVerified {
+			clear(verified)
+		}
+		verified[key] = struct{}{}
+		verifiedMu.Unlock()
 	}
 
 	if proj.DisabledAt != nil && !a.allowDisabled {

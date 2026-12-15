@@ -103,8 +103,13 @@ func (r *repository) checked(ctx context.Context, projectID string, check projec
 func (r *repository) GetByProjectAndType(ctx context.Context, projectID string, providerType provider.Type) (*provider.Provider, error) {
 	r.logger.InfoContext(ctx, "getting provider", slog.String("project_id", projectID), slog.String("provider_type", providerType.String()))
 
+	// The type picks the one config table that can match, so join only that.
+	config := "Custom"
+	if providerType == provider.TypeOpenfort {
+		config = "Openfort"
+	}
 	dbProv := Provider{}
-	err := r.db.Preload("Custom").Preload("Openfort").Where("project_id = ? AND type = ?", projectID, r.parser.mapProviderTypeToDatabase[providerType]).First(&dbProv).Error
+	err := r.db.Joins(config).Where("shld_providers.project_id = ? AND shld_providers.type = ?", projectID, r.parser.mapProviderTypeToDatabase[providerType]).First(&dbProv).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, domainErrors.ErrProviderNotFound
@@ -169,22 +174,6 @@ func (r *repository) Delete(ctx context.Context, projectID, providerID string, c
 	return err
 }
 
-func (r *repository) GetCustom(ctx context.Context, providerID string) (*provider.CustomConfig, error) {
-	r.logger.InfoContext(ctx, "getting custom provider", slog.String("provider_id", providerID))
-
-	dbProv := &ProviderCustom{}
-	err := r.db.Where("provider_id = ?", providerID).First(dbProv).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, domainErrors.ErrProviderNotFound
-		}
-		r.logger.ErrorContext(ctx, "error getting custom provider", logger.Error(err))
-		return nil, err
-	}
-
-	return r.parser.toDomainCustomProvider(dbProv), nil
-}
-
 func (r *repository) UpdateCustom(ctx context.Context, projectID string, prov *provider.CustomConfig, check project.CheckAPISecretFunc) error {
 	r.logger.InfoContext(ctx, "updating custom provider", slog.String("provider_id", prov.ProviderID))
 
@@ -198,22 +187,6 @@ func (r *repository) UpdateCustom(ctx context.Context, projectID string, prov *p
 	}
 
 	return nil
-}
-
-func (r *repository) GetOpenfort(ctx context.Context, providerID string) (*provider.OpenfortConfig, error) {
-	r.logger.InfoContext(ctx, "getting openfort provider", slog.String("provider_id", providerID))
-
-	dbProv := &ProviderOpenfort{}
-	err := r.db.Where("provider_id = ?", providerID).First(dbProv).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, domainErrors.ErrProviderNotFound
-		}
-		r.logger.ErrorContext(ctx, "error getting openfort provider", logger.Error(err))
-		return nil, err
-	}
-
-	return r.parser.toDomainOpenfortProvider(dbProv), nil
 }
 
 func (r *repository) UpdateOpenfort(ctx context.Context, projectID string, prov *provider.OpenfortConfig, check project.CheckAPISecretFunc) error {

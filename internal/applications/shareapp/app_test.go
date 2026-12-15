@@ -42,7 +42,7 @@ func TestShareApplication_GetShare(t *testing.T) {
 		t.Fatalf("%s", key)
 	}
 
-	reconstructor := encryptionFactory.CreateReconstructionStrategy(true)
+	reconstructor := encryptionFactory.CreateReconstructionStrategy()
 	storedPart, projectPart, err := reconstructor.Split(key)
 	if err != nil {
 		t.Fatalf("failed to generate encryption key: %v", err)
@@ -401,7 +401,7 @@ func TestShareApplication_GetShareByReference(t *testing.T) {
 		t.Fatalf("%s", key)
 	}
 
-	reconstructor := encryptionFactory.CreateReconstructionStrategy(true)
+	reconstructor := encryptionFactory.CreateReconstructionStrategy()
 	storedPart, projectPart, err := reconstructor.Split(key)
 	if err != nil {
 		t.Fatalf("failed to generate encryption key: %v", err)
@@ -852,7 +852,7 @@ func TestShareApplication_RegisterShare(t *testing.T) {
 		t.Fatalf("%s", key)
 	}
 
-	storedPart, projectPart, err := encryptionFactory.CreateReconstructionStrategy(true).Split(key)
+	storedPart, projectPart, err := encryptionFactory.CreateReconstructionStrategy().Split(key)
 	if err != nil {
 		t.Fatalf("failed to generate encryption key: %v", err)
 	}
@@ -1332,7 +1332,7 @@ func TestShareApplication_UpdateShare_2FA(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%s", key)
 	}
-	storedPart, projectPart, err := encryptionFactory.CreateReconstructionStrategy(true).Split(key)
+	storedPart, projectPart, err := encryptionFactory.CreateReconstructionStrategy().Split(key)
 	if err != nil {
 		t.Fatalf("failed to generate encryption key: %v", err)
 	}

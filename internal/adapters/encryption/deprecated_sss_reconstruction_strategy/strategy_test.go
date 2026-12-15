@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/codahale/sss"
 	domainErrors "github.com/openfort-xyz/shield/internal/core/domain/errors"
 	"github.com/openfort-xyz/shield/internal/core/domain/project"
 	"github.com/openfort-xyz/shield/pkg/cypher"
@@ -16,14 +17,15 @@ import (
 // under.
 func legacyParts(t *testing.T) (key, stored, proj string) {
 	t.Helper()
-	raw, err := random.GenerateRandomString(32)
+	raw, err := random.GenerateRandomBytes(32)
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored, proj, err = cypher.SplitEncryptionKey(raw)
+	shares, err := sss.Split(2, 2, raw)
 	if err != nil {
-		t.Fatalf("SplitEncryptionKey: %v", err)
+		t.Fatalf("sss.Split: %v", err)
 	}
+	stored, proj = base64.StdEncoding.EncodeToString(shares[1]), base64.StdEncoding.EncodeToString(shares[2])
 	key, err = cypher.ReconstructEncryptionKey(stored, proj)
 	if err != nil {
 		t.Fatalf("ReconstructEncryptionKey: %v", err)

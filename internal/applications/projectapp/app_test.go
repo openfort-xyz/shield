@@ -495,7 +495,6 @@ func TestProjectApplication_GetProviderDetail(t *testing.T) {
 				projectRepo.ExpectedCalls = nil
 				providerRepo.ExpectedCalls = nil
 				providerRepo.On("Get", mock.Anything, mock.Anything).Return(prov, nil)
-				providerRepo.On("GetOpenfort", mock.Anything, mock.Anything).Return(prov.Config, nil)
 			},
 		},
 		{
@@ -895,7 +894,7 @@ func TestProjectApplication_EncryptProjectShares(t *testing.T) {
 		t.Fatalf("%s", key)
 	}
 
-	reconstructor := encryptionFactory.CreateReconstructionStrategy(true)
+	reconstructor := encryptionFactory.CreateReconstructionStrategy()
 	storedPart, projectPart, err := reconstructor.Split(key)
 	if err != nil {
 		t.Fatalf("failed to generate encryption key: %v", err)

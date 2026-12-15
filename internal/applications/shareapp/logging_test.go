@@ -180,7 +180,7 @@ func TestGetShareByReferenceLogsWrongPartAsWarning(t *testing.T) {
 	encryptionFactory := encryption.NewEncryptionFactory(
 		new(encryptionpartsmockrepo.MockEncryptionPartsRepository), projectRepo)
 
-	reconstructor := encryptionFactory.CreateReconstructionStrategy(true)
+	reconstructor := encryptionFactory.CreateReconstructionStrategy()
 	key, err := random.GenerateRandomString(32)
 	require.NoError(t, err)
 	storedPart, _, err := reconstructor.Split(key)

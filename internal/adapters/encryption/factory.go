@@ -26,7 +26,7 @@ func NewEncryptionFactory(encryptionPartsRepo repositories.EncryptionPartsReposi
 }
 
 func (e *encryptionFactory) CreateEncryptionKeyBuilder(builderType factories.EncryptionKeyBuilderType, projectMigrated bool, sessionPolicy factories.EncryptionSessionPolicy) (builders.EncryptionKeyBuilder, error) {
-	var reconstructionStrategy strategies.ReconstructionStrategy
+	var reconstructionStrategy strategies.Reconstructor
 	if projectMigrated {
 		reconstructionStrategy = sssrec.NewSSSReconstructionStrategy()
 	} else {
@@ -42,11 +42,8 @@ func (e *encryptionFactory) CreateEncryptionKeyBuilder(builderType factories.Enc
 	return nil, errors.ErrInvalidEncryptionKeyBuilderType
 }
 
-func (e *encryptionFactory) CreateReconstructionStrategy(projectMigrated bool) strategies.ReconstructionStrategy {
-	if projectMigrated {
-		return sssrec.NewSSSReconstructionStrategy()
-	}
-	return depsssrec.NewSSSReconstructionStrategy()
+func (e *encryptionFactory) CreateReconstructionStrategy() strategies.ReconstructionStrategy {
+	return sssrec.NewSSSReconstructionStrategy()
 }
 
 func (e *encryptionFactory) CreateEncryptionStrategy(key string) strategies.EncryptionStrategy {
