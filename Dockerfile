@@ -12,5 +12,6 @@ WORKDIR /app
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=builder /app/app /usr/bin/
 COPY internal/adapters/repositories/sql/migrations /app/internal/adapters/repositories/sql/migrations
+USER 65532:65532
 ENTRYPOINT ["app"]
 CMD ["server"]

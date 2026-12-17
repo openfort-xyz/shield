@@ -1,0 +1,8 @@
+# Only what the build needs: local .env files, credentials and the git history
+# stay out of the build context and its cached layers.
+*
+!go.mod
+!go.sum
+!**/*.go
+!internal/adapters/notifications/otp_template.html
+!internal/adapters/repositories/sql/migrations/*.sql
