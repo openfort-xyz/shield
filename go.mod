@@ -27,7 +27,7 @@ require (
 	golang.org/x/crypto v0.60.0
 	golang.org/x/time v0.9.0
 	gorm.io/driver/postgres v1.6.0
-	gorm.io/gorm v1.31.0
+	gorm.io/gorm v1.31.2
 )
 
 require (
