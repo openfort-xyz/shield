@@ -1,104 +1,77 @@
+// Package contexter carries what a request authenticated as in its context.
+// Getters return "" for a value that was not set.
 package contexter
 
 import "context"
 
-func WithRequestID(ctx context.Context, requestID string) context.Context {
-	return context.WithValue(ctx, ContextKeyRequestID, requestID)
+type key int
+
+const (
+	requestID key = iota
+	projectID
+	apiKey
+	apiSecret
+	userID
+	providerID
+	externalUserID
+	altExternalUserID
+)
+
+func get(ctx context.Context, k key) string {
+	value, _ := ctx.Value(k).(string)
+	return value
 }
 
-func GetRequestID(ctx context.Context) string {
-	reqID, ok := ctx.Value(ContextKeyRequestID).(string)
-	if !ok {
-		return ""
-	}
-
-	return reqID
+func WithRequestID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, requestID, id)
 }
 
-func WithProjectID(ctx context.Context, projectID string) context.Context {
-	return context.WithValue(ctx, ContextKeyProjectID, projectID)
+func GetRequestID(ctx context.Context) string { return get(ctx, requestID) }
+
+func WithProjectID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, projectID, id)
 }
 
-func GetProjectID(ctx context.Context) string {
-	projectID, ok := ctx.Value(ContextKeyProjectID).(string)
-	if !ok {
-		return ""
-	}
+func GetProjectID(ctx context.Context) string { return get(ctx, projectID) }
 
-	return projectID
+// WithAPIKey records the API key the request authenticated with.
+func WithAPIKey(ctx context.Context, value string) context.Context {
+	return context.WithValue(ctx, apiKey, value)
 }
 
-func WithUserID(ctx context.Context, userID string) context.Context {
-	return context.WithValue(ctx, ContextKeyUserID, userID)
+func GetAPIKey(ctx context.Context) string { return get(ctx, apiKey) }
+
+// WithAPISecret records the API secret the request authenticated with; never
+// log it.
+func WithAPISecret(ctx context.Context, value string) context.Context {
+	return context.WithValue(ctx, apiSecret, value)
 }
 
-func WithProviderID(ctx context.Context, providerID string) context.Context {
-	return context.WithValue(ctx, ContextKeyProviderID, providerID)
+func GetAPISecret(ctx context.Context) string { return get(ctx, apiSecret) }
+
+func WithUserID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, userID, id)
 }
 
-func GetProviderID(ctx context.Context) string {
-	providerID, _ := ctx.Value(ContextKeyProviderID).(string)
-	return providerID
+func GetUserID(ctx context.Context) string { return get(ctx, userID) }
+
+func WithProviderID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, providerID, id)
 }
 
-func WithExternalUserID(ctx context.Context, externalUserID string) context.Context {
-	return context.WithValue(ctx, ContextExternalUserID, externalUserID)
+func GetProviderID(ctx context.Context) string { return get(ctx, providerID) }
+
+// WithExternalUserID records the ID the auth provider names the user by.
+func WithExternalUserID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, externalUserID, id)
 }
+
+func GetExternalUserID(ctx context.Context) string { return get(ctx, externalUserID) }
 
 // WithAltExternalUserID records a second ID the auth provider issues for the
 // authenticated user.
-func WithAltExternalUserID(ctx context.Context, altExternalUserID string) context.Context {
-	return context.WithValue(ctx, ContextAltExternalUserID, altExternalUserID)
+func WithAltExternalUserID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, altExternalUserID, id)
 }
 
-func GetAltExternalUserID(ctx context.Context) string {
-	userID, _ := ctx.Value(ContextAltExternalUserID).(string)
-	return userID
-}
-
-func GetUserID(ctx context.Context) string {
-	userID, ok := ctx.Value(ContextKeyUserID).(string)
-	if !ok {
-		return ""
-	}
-
-	return userID
-}
-
-func GetExternalUserID(ctx context.Context) string {
-	userID, ok := ctx.Value(ContextExternalUserID).(string)
-	if !ok {
-		return ""
-	}
-
-	return userID
-}
-
-// WithAPIKey records the API key the request authenticated with.
-func WithAPIKey(ctx context.Context, apiKey string) context.Context {
-	return context.WithValue(ctx, ContextKeyAPIKey, apiKey)
-}
-
-// WithAPISecret records the API secret the request authenticated with. Only
-// the secret rotation reads it; never log it.
-func WithAPISecret(ctx context.Context, apiSecret string) context.Context {
-	return context.WithValue(ctx, ContextKeyAPISecret, apiSecret)
-}
-
-func GetAPISecret(ctx context.Context) string {
-	apiSecret, ok := ctx.Value(ContextKeyAPISecret).(string)
-	if !ok {
-		return ""
-	}
-
-	return apiSecret
-}
-
-func GetAPIKey(ctx context.Context) string {
-	apiKey, ok := ctx.Value(ContextKeyAPIKey).(string)
-	if !ok {
-		return ""
-	}
-
-	return apiKey
-}
+func GetAltExternalUserID(ctx context.Context) string { return get(ctx, altExternalUserID) }

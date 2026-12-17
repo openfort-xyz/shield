@@ -19,7 +19,7 @@ jobs:
       - name: Set up Golang
         uses: actions/setup-go@v7.0.0
         with:
-          go-version: '1.26'
+          go-version-file: go.mod
 
       - name: Set up golangci-lint
         uses: golangci/golangci-lint-action@v9.3.0
@@ -38,8 +38,8 @@ jobs:
       - name: Go Mod Verify
         run: go mod verify
 
-      - name: Go Generate
-        run: go generate ./... && git diff --exit-code
+      - name: Go Vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
       - name: Go Build
         run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -installsuffix cgo -tags "netgo osusergo" -trimpath -buildvcs=false -ldflags "-w -s" -o app cmd/main.go

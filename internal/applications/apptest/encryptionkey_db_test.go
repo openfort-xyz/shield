@@ -3,11 +3,11 @@ package apptest
 import (
 	"context"
 	"errors"
+	domainErrors "github.com/openfort-xyz/shield/internal/core/domain/errors"
 	"strings"
 	"testing"
 
 	"github.com/openfort-xyz/shield/internal/adapters/repositories/sql/dbtest"
-	"github.com/openfort-xyz/shield/internal/applications/projectapp"
 	"github.com/openfort-xyz/shield/internal/applications/shareapp"
 	"github.com/openfort-xyz/shield/internal/core/domain/share"
 )
@@ -81,8 +81,8 @@ func TestRegisterEncryptionKey_RacingRegistrationLoserGetsAlreadyExists(t *testi
 	}()
 	err = commitWhenBlockedOrDone(t, apps, inflight.Commit, inflightPID, errc)
 
-	if !errors.Is(err, projectapp.ErrEncryptionPartAlreadyExists) {
-		t.Errorf("racing registration: err = %v, want %v", err, projectapp.ErrEncryptionPartAlreadyExists)
+	if !errors.Is(err, domainErrors.ErrEncryptionPartAlreadyExists) {
+		t.Errorf("racing registration: err = %v, want %v", err, domainErrors.ErrEncryptionPartAlreadyExists)
 	}
 }
 

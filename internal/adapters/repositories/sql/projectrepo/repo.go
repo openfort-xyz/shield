@@ -2,15 +2,12 @@ package projectrepo
 
 import (
 	"context"
-	"errors"
-	"sync"
-
-	domainErrors "github.com/openfort-xyz/shield/internal/core/domain/errors"
-
 	"log/slog"
+	"sync"
 
 	"github.com/google/uuid"
 	"github.com/openfort-xyz/shield/internal/adapters/repositories/sql"
+	domainErrors "github.com/openfort-xyz/shield/internal/core/domain/errors"
 	"github.com/openfort-xyz/shield/internal/core/domain/project"
 	"github.com/openfort-xyz/shield/internal/core/ports/repositories"
 	"github.com/openfort-xyz/shield/pkg/logger"
@@ -19,153 +16,102 @@ import (
 )
 
 type repository struct {
-	db             *sql.Client
-	logger         *slog.Logger
-	parser         *parser
-	migrationCache map[string]bool
-	migrationMu    sync.RWMutex
+	db     *sql.Client
+	logger *slog.Logger
+	// migrated holds the projects known to be migrated: a migration is never
+	// undone, so only a missing one is worth asking the database about again.
+	migrated sync.Map
 }
 
-var _ repositories.ProjectRepository = &repository{}
-
 func New(db *sql.Client) repositories.ProjectRepository {
-	return &repository{
-		db:             db,
-		logger:         logger.New("project_repository"),
-		parser:         newParser(),
-		migrationCache: make(map[string]bool),
+	return &repository{db: db, logger: logger.New("project_repository")}
+}
+
+func (p *Project) toDomain() *project.Project {
+	return &project.Project{
+		ID:                        p.ID,
+		Name:                      p.Name,
+		APIKey:                    p.APIKey,
+		APISecret:                 p.APISecret,
+		Enable2FA:                 p.Enable2FA,
+		PendingAPISecret:          p.PendingAPISecret,
+		PendingAPISecretExpiresAt: p.PendingAPISecretExpiresAt,
+		DisabledAt:                p.DisabledAt,
 	}
 }
 
 func (r *repository) Create(ctx context.Context, proj *project.Project) error {
-	r.logger.InfoContext(ctx, "creating project", slog.String("name", proj.Name))
 	if proj.ID == "" {
 		proj.ID = uuid.NewString()
 	}
-
-	dbProj := r.parser.toDatabase(proj)
-	err := r.db.Create(dbProj).Error
-	if err != nil {
-		r.logger.ErrorContext(ctx, "error creating project", logger.Error(err))
-		return err
-	}
-
-	return nil
+	return r.db.WithContext(ctx).Create(&Project{
+		ID:        proj.ID,
+		Name:      proj.Name,
+		APIKey:    proj.APIKey,
+		APISecret: proj.APISecret,
+		Enable2FA: proj.Enable2FA,
+	}).Error
 }
 
-func (r *repository) SaveProjectRateLimits(ctx context.Context, rateLimits *project.RateLimit) error {
-	r.logger.InfoContext(ctx, "saving rate limits for project", slog.String("project", rateLimits.ProjectID))
+func (r *repository) SaveProjectRateLimits(ctx context.Context, limits *project.RateLimit) error {
+	return r.db.WithContext(ctx).Create(&RateLimit{
+		ProjectID:            limits.ProjectID,
+		SMSRequestsPerHour:   limits.SMSRequestsPerHour,
+		EmailRequestsPerHour: limits.EmailRequestsPerHour,
+	}).Error
+}
 
-	dbRateLimits := r.parser.toDatabaseRateLimits(rateLimits)
-	err := r.db.Create(dbRateLimits).Error
-	if err != nil {
-		r.logger.ErrorContext(ctx, "error saving project rate limits", logger.Error(err))
-		return err
+func (r *repository) first(ctx context.Context, where string, args ...any) (*project.Project, error) {
+	dbProj := &Project{}
+	if err := r.db.WithContext(ctx).Where(where, args...).First(dbProj).Error; err != nil {
+		return nil, sql.OrNotFound(err, domainErrors.ErrProjectNotFound)
 	}
-
-	return nil
+	return dbProj.toDomain(), nil
 }
 
 func (r *repository) Get(ctx context.Context, projectID string) (*project.Project, error) {
-	r.logger.InfoContext(ctx, "getting project")
+	return r.first(ctx, "id = ?", projectID)
+}
 
-	dbProj := &Project{}
-	err := r.db.Where("id = ?", projectID).First(dbProj).Error
+func (r *repository) GetByAPIKey(ctx context.Context, apiKey string) (*project.Project, error) {
+	return r.first(ctx, "api_key = ?", apiKey)
+}
+
+func (r *repository) GetWithRateLimit(ctx context.Context, projectID string) (*project.Project, error) {
+	proj, err := r.Get(ctx, projectID)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, domainErrors.ErrProjectNotFound
-		}
-		r.logger.ErrorContext(ctx, "error getting project", logger.Error(err))
 		return nil, err
 	}
-
-	return r.parser.toDomain(dbProj), nil
+	var limits RateLimit
+	err = r.db.WithContext(ctx).Where("project_id = ?", projectID).Limit(1).Find(&limits).Error
+	proj.SMSRateLimit, proj.EmailRateLimit = limits.SMSRequestsPerHour, limits.EmailRequestsPerHour
+	return proj, err
 }
 
 func (r *repository) Update2FA(ctx context.Context, projectID string, enable2FA bool, check project.CheckAPISecretFunc) error {
-	r.logger.InfoContext(ctx, "updating 2FA", slog.String("project_id", projectID), slog.Bool("enable_2fa", enable2FA))
-
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Serialized because the same transaction then updates the row it locked.
 		if err := CheckCredentialsSerialized(tx, projectID, check); err != nil {
 			return err
 		}
 		return tx.Model(&Project{}).Where("id = ?", projectID).Update("enable_2fa", enable2FA).Error
 	})
-
-	if err != nil {
-		r.logger.ErrorContext(ctx, "error updating 2FA", logger.Error(err))
-		return err
-	}
-
-	return nil
-}
-
-func (r *repository) GetWithRateLimit(ctx context.Context, projectID string) (*project.WithRateLimit, error) {
-	r.logger.InfoContext(ctx, "getting project with rate limit")
-
-	dbProj := &ProjectWithRateLimit{}
-	err := r.db.Table("shld_projects").
-		Select("shld_projects.*, shld_rate_limit.email_requests_per_hour, shld_rate_limit.sms_requests_per_hour").
-		Joins("LEFT JOIN shld_rate_limit ON shld_projects.id = shld_rate_limit.project_id").
-		Where("shld_projects.id = ?", projectID).
-		First(dbProj).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, domainErrors.ErrProjectNotFound
-		}
-		r.logger.ErrorContext(ctx, "error getting project", logger.Error(err))
-		return nil, err
-	}
-
-	return r.parser.toDomainWithRateLimit(dbProj), nil
-}
-
-func (r *repository) GetByAPIKey(ctx context.Context, apiKey string) (*project.Project, error) {
-	r.logger.InfoContext(ctx, "getting project by API key")
-
-	dbProj := &Project{}
-	err := r.db.Where("api_key = ?", apiKey).First(dbProj).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, domainErrors.ErrProjectNotFound
-		}
-		r.logger.ErrorContext(ctx, "error getting project", logger.Error(err))
-		return nil, err
-	}
-
-	return r.parser.toDomain(dbProj), nil
 }
 
 func (r *repository) SetDisabled(ctx context.Context, apiKey string, disabled bool) error {
-	r.logger.InfoContext(ctx, "setting project disabled", slog.Bool("disabled", disabled))
-
 	var disabledAt any
 	if disabled {
 		disabledAt = gorm.Expr("COALESCE(disabled_at, now())")
 	}
-	res := r.db.Model(&Project{}).Where("api_key = ?", apiKey).Update("disabled_at", disabledAt)
-	if res.Error != nil {
-		r.logger.ErrorContext(ctx, "error setting project disabled", logger.Error(res.Error))
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
+	res := r.db.WithContext(ctx).Model(&Project{}).Where("api_key = ?", apiKey).Update("disabled_at", disabledAt)
+	if res.Error == nil && res.RowsAffected == 0 {
 		return domainErrors.ErrProjectNotFound
 	}
-
-	return nil
+	return res.Error
 }
 
 func (r *repository) Delete(ctx context.Context, projectID string) error {
-	r.logger.InfoContext(ctx, "deleting project")
-
-	err := r.db.Delete(&Project{}, "id = ?", projectID).Error
-	if err != nil {
-		r.logger.ErrorContext(ctx, "error deleting project", logger.Error(err))
-		return err
-	}
-
-	return nil
+	return r.db.WithContext(ctx).Delete(&Project{}, "id = ?", projectID).Error
 }
 
 // HardDelete permanently wipes the project and every row that belongs to it.
@@ -180,85 +126,59 @@ func (r *repository) Delete(ctx context.Context, projectID string) error {
 // All statements run in one transaction, after check passes under the
 // project row lock. Idempotent: deleting an already absent project succeeds.
 func (r *repository) HardDelete(ctx context.Context, projectID string, check project.CheckAPISecretFunc) error {
-	r.logger.InfoContext(ctx, "hard deleting project")
-
-	err := r.db.Transaction(func(tx *gorm.DB) error {
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var locked []Project
-		err := tx.WithContext(ctx).Unscoped().Clauses(clause.Locking{Strength: clause.LockingStrengthUpdate}).
+		err := tx.Unscoped().Clauses(clause.Locking{Strength: clause.LockingStrengthUpdate}).
 			Where("id = ?", projectID).Find(&locked).Error
 		if err != nil {
 			return err
 		}
-		for _, dbProj := range locked {
-			if err := check(project.APISecretRotation{APIKey: dbProj.APIKey, APISecretHash: dbProj.APISecret}); err != nil {
+		for i := range locked {
+			if err := check(locked[i].secretState()); err != nil {
 				return err
 			}
 		}
 
-		result := tx.WithContext(ctx).Exec(
-			`DELETE FROM shld_passkey_references WHERE share_reference IN (
-				SELECT s.id FROM shld_shares s
-				JOIN shld_users u ON s.user_id = u.id
-				WHERE u.project_id = ?
-			)`, projectID)
-		if result.Error != nil {
-			return result.Error
+		passkeys := tx.Exec(`DELETE FROM shld_passkey_references WHERE share_reference IN (
+			SELECT s.id FROM shld_shares s
+			JOIN shld_users u ON s.user_id = u.id
+			WHERE u.project_id = ?
+		)`, projectID)
+		if passkeys.Error != nil {
+			return passkeys.Error
 		}
-		passkeyRefs := result.RowsAffected
-
-		result = tx.WithContext(ctx).Exec(`DELETE FROM shld_shamir_migrations WHERE project_id = ?`, projectID)
-		if result.Error != nil {
-			return result.Error
+		migrations := tx.Exec(`DELETE FROM shld_shamir_migrations WHERE project_id = ?`, projectID)
+		if migrations.Error != nil {
+			return migrations.Error
 		}
-		shamirMigrations := result.RowsAffected
-
-		result = tx.WithContext(ctx).Unscoped().Delete(&Project{}, "id = ?", projectID)
-		if result.Error != nil {
-			return result.Error
+		projects := tx.Unscoped().Delete(&Project{}, "id = ?", projectID)
+		if projects.Error != nil {
+			return projects.Error
 		}
 
 		r.logger.InfoContext(ctx, "hard deleted project",
-			slog.Int64("passkey_references_deleted", passkeyRefs),
-			slog.Int64("shamir_migrations_deleted", shamirMigrations),
-			slog.Int64("project_rows_deleted", result.RowsAffected),
+			slog.Int64("passkey_references_deleted", passkeys.RowsAffected),
+			slog.Int64("shamir_migrations_deleted", migrations.RowsAffected),
+			slog.Int64("project_rows_deleted", projects.RowsAffected),
 		)
 		return nil
 	})
-	if err != nil {
-		r.logger.ErrorContext(ctx, "error hard deleting project", logger.Error(err))
-		return err
+	if err == nil {
+		r.migrated.Delete(projectID)
 	}
-
-	r.migrationMu.Lock()
-	delete(r.migrationCache, projectID)
-	r.migrationMu.Unlock()
-
-	return nil
+	return err
 }
 
 func (r *repository) GetEncryptionKey(ctx context.Context, projectID string) (*project.EncryptionKey, error) {
-	r.logger.InfoContext(ctx, "getting encryption key")
-
-	encryptionPart := &EncryptionPart{}
-	err := r.db.Model(&EncryptionPart{}).Where("project_id = ?", projectID).First(encryptionPart).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, domainErrors.ErrEncryptionPartNotFound
-		}
-		r.logger.ErrorContext(ctx, "error getting encryption key", logger.Error(err))
-		return nil, err
+	part := &EncryptionPart{}
+	if err := r.db.WithContext(ctx).Where("project_id = ?", projectID).First(part).Error; err != nil {
+		return nil, sql.OrNotFound(err, domainErrors.ErrEncryptionPartNotFound)
 	}
-
-	return toEncryptionKey(encryptionPart), nil
+	return part.toDomain(), nil
 }
 
-func toEncryptionKey(part *EncryptionPart) *project.EncryptionKey {
-	key := &project.EncryptionKey{Part: project.StoredPart(part.Part)}
-	if part.KeyCheck != nil {
-		check := project.KeyCheck(*part.KeyCheck)
-		key.KeyCheck = &check
-	}
-	return key
+func (p *EncryptionPart) toDomain() *project.EncryptionKey {
+	return &project.EncryptionKey{Part: project.StoredPart(p.Part), KeyCheck: (*project.KeyCheck)(p.KeyCheck)}
 }
 
 // SetEncryptionKey runs check, checks for an existing part and inserts under
@@ -267,24 +187,8 @@ func toEncryptionKey(part *EncryptionPart) *project.EncryptionKey {
 // migration record commits with the part: a stored part without it would be
 // reconstructed with the deprecated scheme.
 func (r *repository) SetEncryptionKey(ctx context.Context, projectID string, key *project.EncryptionKey, check project.CheckAPISecretFunc) error {
-	r.logger.InfoContext(ctx, "setting encryption key")
-
-	encryptionPart := &EncryptionPart{
-		ID:        uuid.NewString(),
-		ProjectID: projectID,
-		Part:      string(key.Part),
-	}
-	if key.KeyCheck != nil {
-		check := string(*key.KeyCheck)
-		encryptionPart.KeyCheck = &check
-	}
-
-	err := r.db.Transaction(func(tx *gorm.DB) error {
-		dbProj, err := lockProject(tx, projectID)
-		if err != nil {
-			return err
-		}
-		if err := check(project.APISecretRotation{APIKey: dbProj.APIKey, APISecretHash: dbProj.APISecret}); err != nil {
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := checkLocked(tx, projectID, clause.LockingStrengthUpdate, check); err != nil {
 			return err
 		}
 		var existing int64
@@ -294,43 +198,31 @@ func (r *repository) SetEncryptionKey(ctx context.Context, projectID string, key
 		if existing > 0 {
 			return domainErrors.ErrEncryptionPartAlreadyExists
 		}
-		if err := tx.Create(encryptionPart).Error; err != nil {
+		part := &EncryptionPart{ID: uuid.NewString(), ProjectID: projectID, Part: string(key.Part), KeyCheck: (*string)(key.KeyCheck)}
+		if err := tx.Create(part).Error; err != nil {
 			return err
 		}
 		return tx.Create(&Migration{ID: uuid.NewString(), ProjectID: projectID, Success: true}).Error
 	})
-	if err != nil {
-		return err
+	if err == nil {
+		r.migrated.Store(projectID, true)
 	}
-
-	r.migrationMu.Lock()
-	r.migrationCache[projectID] = true
-	r.migrationMu.Unlock()
-	return nil
+	return err
 }
 
 func (r *repository) HasSuccessfulMigration(ctx context.Context, projectID string) (bool, error) {
-	r.migrationMu.RLock()
-	if r.migrationCache[projectID] {
-		r.migrationMu.RUnlock()
+	if _, ok := r.migrated.Load(projectID); ok {
 		return true, nil
 	}
-	r.migrationMu.RUnlock()
+	migrated, err := hasMigrated(r.db.WithContext(ctx), projectID)
+	if migrated {
+		r.migrated.Store(projectID, true)
+	}
+	return migrated, err
+}
 
-	r.logger.InfoContext(ctx, "checking for successful migration", slog.String("project_id", projectID))
-
+func hasMigrated(tx *gorm.DB, projectID string) (bool, error) {
 	var count int64
-	err := r.db.Model(&Migration{}).Where("project_id = ? AND success = ?", projectID, true).Count(&count).Error
-	if err != nil {
-		r.logger.ErrorContext(ctx, "error checking for successful migration", logger.Error(err))
-		return false, err
-	}
-
-	if count > 0 {
-		r.migrationMu.Lock()
-		r.migrationCache[projectID] = true
-		r.migrationMu.Unlock()
-	}
-
-	return count > 0, nil
+	err := tx.Model(&Migration{}).Where("project_id = ? AND success = ?", projectID, true).Count(&count).Error
+	return count > 0, err
 }

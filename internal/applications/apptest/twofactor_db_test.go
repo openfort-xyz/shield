@@ -3,10 +3,10 @@ package apptest
 import (
 	"errors"
 	"fmt"
+	domainErrors "github.com/openfort-xyz/shield/internal/core/domain/errors"
 	"testing"
 
 	"github.com/openfort-xyz/shield/internal/adapters/repositories/sql/dbtest"
-	"github.com/openfort-xyz/shield/internal/applications/projectapp"
 	"github.com/openfort-xyz/shield/internal/applications/shareapp"
 	"github.com/openfort-xyz/shield/internal/core/domain/share"
 	"github.com/openfort-xyz/shield/pkg/contexter"
@@ -24,8 +24,8 @@ func TestEncryptionSession_OtherUsersOTPSessionIsRejectedAndKept(t *testing.T) {
 	bobsSession := apps.OTPSession(t, p, part, bob.ExternalID, "bob@example.com")
 
 	_, err := apps.Share.GetShare(alice.Context(), shareapp.WithEncryptionSession(bobsSession))
-	if !errors.Is(err, shareapp.ErrInvalidEncryptionSession) {
-		t.Errorf("alice using bob's session: err = %v, want %v", err, shareapp.ErrInvalidEncryptionSession)
+	if !errors.Is(err, domainErrors.ErrInvalidEncryptionSession) {
+		t.Errorf("alice using bob's session: err = %v, want %v", err, domainErrors.ErrInvalidEncryptionSession)
 	}
 
 	got, err := apps.Share.GetShare(bob.Context(), shareapp.WithEncryptionSession(bobsSession))
@@ -63,8 +63,8 @@ func TestEncryptionSession_OtherUsersOTPSessionIsRejectedAndKeptOnOtherReads(t *
 			bobRef := storeReferencedShare(t, apps, bob, part, "bob-share")
 			bobsSession := apps.OTPSession(t, p, part, bob.ExternalID, "bob@example.com")
 
-			if _, err := read(apps, alice, aliceRef, bobsSession); !errors.Is(err, shareapp.ErrInvalidEncryptionSession) {
-				t.Errorf("alice using bob's session: err = %v, want %v", err, shareapp.ErrInvalidEncryptionSession)
+			if _, err := read(apps, alice, aliceRef, bobsSession); !errors.Is(err, domainErrors.ErrInvalidEncryptionSession) {
+				t.Errorf("alice using bob's session: err = %v, want %v", err, domainErrors.ErrInvalidEncryptionSession)
 			}
 
 			got, err := read(apps, bob, bobRef, bobsSession)
@@ -115,8 +115,8 @@ func TestEncryptionSession_RejectedInAnotherProjectStaysUsableInItsOwn(t *testin
 	}
 
 	_, err = apps.Share.GetShare(alice.Context(), shareapp.WithEncryptionSession(bobsSession))
-	if !errors.Is(err, shareapp.ErrInvalidEncryptionSession) {
-		t.Errorf("session minted in another project: err = %v, want %v", err, shareapp.ErrInvalidEncryptionSession)
+	if !errors.Is(err, domainErrors.ErrInvalidEncryptionSession) {
+		t.Errorf("session minted in another project: err = %v, want %v", err, domainErrors.ErrInvalidEncryptionSession)
 	}
 
 	got, err := apps.Share.GetShare(bob.Context(), shareapp.WithEncryptionSession(bobsSession))
@@ -139,8 +139,8 @@ func TestEncryptionSession_FromAnotherProjectIsRejected(t *testing.T) {
 	foreign := apps.OTPSession(t, other, part, alice.ExternalID, "alice@example.com")
 
 	_, err := apps.Share.GetShare(alice.Context(), shareapp.WithEncryptionSession(foreign))
-	if !errors.Is(err, shareapp.ErrInvalidEncryptionSession) {
-		t.Errorf("session minted in another project: err = %v, want %v", err, shareapp.ErrInvalidEncryptionSession)
+	if !errors.Is(err, domainErrors.ErrInvalidEncryptionSession) {
+		t.Errorf("session minted in another project: err = %v, want %v", err, domainErrors.ErrInvalidEncryptionSession)
 	}
 }
 
@@ -157,8 +157,8 @@ func TestEncryptionSession_FromAnotherProjectIsRejectedOnPreregister(t *testing.
 
 	err = apps.Share.RegisterShare(UserContext(p), &share.Share{Secret: "wallet-share", Entropy: share.EntropyProject},
 		shareapp.WithEncryptionSession(foreign))
-	if !errors.Is(err, shareapp.ErrInvalidEncryptionSession) {
-		t.Errorf("session minted in another project: err = %v, want %v", err, shareapp.ErrInvalidEncryptionSession)
+	if !errors.Is(err, domainErrors.ErrInvalidEncryptionSession) {
+		t.Errorf("session minted in another project: err = %v, want %v", err, domainErrors.ErrInvalidEncryptionSession)
 	}
 	if n := apps.ShareCount(t, p); n != 0 {
 		t.Errorf("share stored with another project's session: %d share rows, want 0", n)
@@ -183,12 +183,12 @@ func TestEncryptionSession_MintedForAltUserIDIsAccepted(t *testing.T) {
 
 	bobWithOwnAltID := contexter.WithAltExternalUserID(bob.Context(), "usr_"+bob.ExternalID)
 	_, err := apps.Share.GetShare(bobWithOwnAltID, shareapp.WithEncryptionSession(session))
-	if !errors.Is(err, shareapp.ErrInvalidEncryptionSession) {
-		t.Errorf("bob using alice's session: err = %v, want %v", err, shareapp.ErrInvalidEncryptionSession)
+	if !errors.Is(err, domainErrors.ErrInvalidEncryptionSession) {
+		t.Errorf("bob using alice's session: err = %v, want %v", err, domainErrors.ErrInvalidEncryptionSession)
 	}
 	_, err = apps.Share.GetShare(alice.Context(), shareapp.WithEncryptionSession(session))
-	if !errors.Is(err, shareapp.ErrInvalidEncryptionSession) {
-		t.Errorf("alice without her alt ID: err = %v, want %v", err, shareapp.ErrInvalidEncryptionSession)
+	if !errors.Is(err, domainErrors.ErrInvalidEncryptionSession) {
+		t.Errorf("alice without her alt ID: err = %v, want %v", err, domainErrors.ErrInvalidEncryptionSession)
 	}
 
 	aliceWithAltID := contexter.WithAltExternalUserID(alice.Context(), alicesAltID)
@@ -215,8 +215,8 @@ func TestEncryptionSession_UnverifiedIsRejectedOn2FAProject(t *testing.T) {
 	}
 
 	_, err = apps.Share.GetShare(alice.Context(), shareapp.WithEncryptionSession(session))
-	if !errors.Is(err, shareapp.ErrOTPVerificationRequired) {
-		t.Errorf("unverified session: err = %v, want %v", err, shareapp.ErrOTPVerificationRequired)
+	if !errors.Is(err, domainErrors.ErrOTPVerificationRequired) {
+		t.Errorf("unverified session: err = %v, want %v", err, domainErrors.ErrOTPVerificationRequired)
 	}
 }
 
@@ -238,8 +238,8 @@ func TestEncryptionPart_IsRejectedOnReadsOf2FAProject(t *testing.T) {
 		},
 	}
 	for name, read := range reads {
-		if err := read(); !errors.Is(err, shareapp.ErrOTPVerificationRequired) {
-			t.Errorf("%s with a raw part: err = %v, want %v", name, err, shareapp.ErrOTPVerificationRequired)
+		if err := read(); !errors.Is(err, domainErrors.ErrOTPVerificationRequired) {
+			t.Errorf("%s with a raw part: err = %v, want %v", name, err, domainErrors.ErrOTPVerificationRequired)
 		}
 	}
 }
@@ -301,14 +301,14 @@ func TestOTP_FailedAttemptsInOneProjectDoNotLockOutAnother(t *testing.T) {
 	p2, part2 := apps.Seed2FAProject(t)
 	u := apps.NewUser(t, p1)
 	email, wrong := "user@example.com", "wrong-code"
-	for range otp.DefaultSecurityConfig.MaxUserOnboardAttempts {
+	for range otp.DefaultConfig.MaxInvalidated {
 		apps.RequestEmailOTP(t, p2, u.ExternalID, email)
-		for range otp.DefaultSecurityConfig.MaxFailedAttempts {
+		for range otp.DefaultConfig.MaxFailedAttempts {
 			_, _ = apps.Project.RegisterEncryptionSession(ProjectContext(p2), part2, u.ExternalID, &wrong, "")
 		}
 	}
-	if err := apps.Project.GenerateOTP(ProjectContext(p2), u.ExternalID, false, &email, nil, ""); !errors.Is(err, projectapp.ErrOTPRateLimitExceeded) {
-		t.Fatalf("precondition: OTP in the project with the failures: err = %v, want %v", err, projectapp.ErrOTPRateLimitExceeded)
+	if err := apps.Project.GenerateOTP(ProjectContext(p2), u.ExternalID, false, &email, nil, ""); !errors.Is(err, domainErrors.ErrOTPRateLimitExceeded) {
+		t.Fatalf("precondition: OTP in the project with the failures: err = %v, want %v", err, domainErrors.ErrOTPRateLimitExceeded)
 	}
 
 	if err := apps.Project.GenerateOTP(ProjectContext(p1), u.ExternalID, false, &email, nil, ""); err != nil {
@@ -357,8 +357,8 @@ func TestEncryptionSession_LookupByUserIDLeavesPendingOTPUsable(t *testing.T) {
 
 	err := apps.Share.RegisterShare(alice.Context(), &share.Share{Secret: "wallet-share", Entropy: share.EntropyProject},
 		shareapp.WithEncryptionSession(alice.ExternalID))
-	if !errors.Is(err, shareapp.ErrInvalidEncryptionSession) {
-		t.Errorf("session ID equal to a user ID: err = %v, want %v", err, shareapp.ErrInvalidEncryptionSession)
+	if !errors.Is(err, domainErrors.ErrInvalidEncryptionSession) {
+		t.Errorf("session ID equal to a user ID: err = %v, want %v", err, domainErrors.ErrInvalidEncryptionSession)
 	}
 
 	if _, err := apps.Project.RegisterEncryptionSession(ProjectContext(p), part, alice.ExternalID, &code, ""); err != nil {
@@ -386,8 +386,8 @@ func TestOTP_MismatchedContactGetsNoOTP(t *testing.T) {
 			code := apps.RequestEmailOTP(t, p, alice.ExternalID, "alice@example.com")
 
 			err := apps.Project.GenerateOTP(ProjectContext(p), alice.ExternalID, false, tc.email, tc.phone, "")
-			if !errors.Is(err, projectapp.ErrUserContactInformationMismatch) {
-				t.Errorf("GenerateOTP to %s: err = %v, want %v", tc.to, err, projectapp.ErrUserContactInformationMismatch)
+			if !errors.Is(err, domainErrors.ErrUserContactInformationMismatch) {
+				t.Errorf("GenerateOTP to %s: err = %v, want %v", tc.to, err, domainErrors.ErrUserContactInformationMismatch)
 			}
 			if sent := apps.Notifier.Sent(tc.to); len(sent) != 0 {
 				t.Errorf("%d messages delivered to %s, want 0", len(sent), tc.to)
@@ -462,8 +462,8 @@ func TestOTP_FailedDeliveryLeavesNoPendingOTP(t *testing.T) {
 	}
 
 	_, err := apps.Project.RegisterEncryptionSession(ProjectContext(p), part, alice.ExternalID, &sent[0], "")
-	if !errors.Is(err, projectapp.ErrOTPRequired) {
-		t.Errorf("code from the failed request: err = %v, want %v", err, projectapp.ErrOTPRequired)
+	if !errors.Is(err, domainErrors.ErrOTPVerificationRequired) {
+		t.Errorf("code from the failed request: err = %v, want %v", err, domainErrors.ErrOTPVerificationRequired)
 	}
 }
 
@@ -482,8 +482,8 @@ func TestOTP_FailedDeliveryKeepsExistingContact(t *testing.T) {
 	apps.Notifier.Fail = nil
 
 	err := apps.Project.GenerateOTP(ProjectContext(p), alice.ExternalID, false, &other, nil, "")
-	if !errors.Is(err, projectapp.ErrUserContactInformationMismatch) {
-		t.Errorf("GenerateOTP to %s: err = %v, want %v", other, err, projectapp.ErrUserContactInformationMismatch)
+	if !errors.Is(err, domainErrors.ErrUserContactInformationMismatch) {
+		t.Errorf("GenerateOTP to %s: err = %v, want %v", other, err, domainErrors.ErrUserContactInformationMismatch)
 	}
 	if sent := apps.Notifier.Sent(other); len(sent) != 0 {
 		t.Errorf("%d messages delivered to %s, want 0", len(sent), other)
@@ -501,8 +501,8 @@ func TestOTP_ContactBindingIsPerProject(t *testing.T) {
 
 	apps.RequestEmailOTP(t, other, alice.ExternalID, foreign)
 	apps.RequestEmailOTP(t, p, alice.ExternalID, own)
-	if err := apps.Project.GenerateOTP(ProjectContext(p), alice.ExternalID, false, &third, nil, ""); !errors.Is(err, projectapp.ErrUserContactInformationMismatch) {
-		t.Errorf("GenerateOTP to %s in alice's project: err = %v, want %v", third, err, projectapp.ErrUserContactInformationMismatch)
+	if err := apps.Project.GenerateOTP(ProjectContext(p), alice.ExternalID, false, &third, nil, ""); !errors.Is(err, domainErrors.ErrUserContactInformationMismatch) {
+		t.Errorf("GenerateOTP to %s in alice's project: err = %v, want %v", third, err, domainErrors.ErrUserContactInformationMismatch)
 	}
 
 	// A failed first delivery in a third project drops only that project's new binding.
@@ -512,8 +512,8 @@ func TestOTP_ContactBindingIsPerProject(t *testing.T) {
 		t.Fatalf("GenerateOTP in the third project: err = %v, want %v", err, errProviderRejected)
 	}
 	apps.Notifier.Fail = nil
-	if err := apps.Project.GenerateOTP(ProjectContext(p), alice.ExternalID, false, &foreign, nil, ""); !errors.Is(err, projectapp.ErrUserContactInformationMismatch) {
-		t.Errorf("GenerateOTP to %s after the failed delivery elsewhere: err = %v, want %v", foreign, err, projectapp.ErrUserContactInformationMismatch)
+	if err := apps.Project.GenerateOTP(ProjectContext(p), alice.ExternalID, false, &foreign, nil, ""); !errors.Is(err, domainErrors.ErrUserContactInformationMismatch) {
+		t.Errorf("GenerateOTP to %s after the failed delivery elsewhere: err = %v, want %v", foreign, err, domainErrors.ErrUserContactInformationMismatch)
 	}
 	apps.RequestEmailOTP(t, p, alice.ExternalID, own)
 }

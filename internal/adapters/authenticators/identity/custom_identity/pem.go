@@ -1,6 +1,8 @@
 package cstmidty
 
 import (
+	"slices"
+
 	jwt "github.com/golang-jwt/jwt/v5"
 	"github.com/openfort-xyz/shield/internal/core/domain/errors"
 	"github.com/openfort-xyz/shield/internal/core/domain/provider"
@@ -21,7 +23,7 @@ func validMethodsForKeyType(keyType provider.KeyType) []string {
 }
 
 func getKeyFuncFromPEM(pem []byte, keyType provider.KeyType) (jwt.Keyfunc, []string, error) {
-	var pubKey interface{}
+	var pubKey any
 	var err error
 	// PEM parsing happens outside the keyfunc so malformed PEMs will return an error
 	// (otherwise we won't realize we created/udated a provider with an invalid PEM until someone tries to use it)
@@ -41,23 +43,14 @@ func getKeyFuncFromPEM(pem []byte, keyType provider.KeyType) (jwt.Keyfunc, []str
 
 	allowed := validMethodsForKeyType(keyType)
 
-	keyfunc := func(token *jwt.Token) (interface{}, error) {
-		if token.Method == nil || !isAllowedMethod(token.Method.Alg(), allowed) {
+	keyfunc := func(token *jwt.Token) (any, error) {
+		if token.Method == nil || !slices.Contains(allowed, token.Method.Alg()) {
 			return nil, errors.ErrInvalidToken
 		}
 		return pubKey, nil
 	}
 
 	return keyfunc, allowed, nil
-}
-
-func isAllowedMethod(alg string, allowed []string) bool {
-	for _, a := range allowed {
-		if a == alg {
-			return true
-		}
-	}
-	return false
 }
 
 func CheckPEM(pem []byte, keyType provider.KeyType) error {

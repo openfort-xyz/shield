@@ -1,17 +1,23 @@
 package encryption
 
 import (
-	aesencryptionstrategy "github.com/openfort-xyz/shield/internal/adapters/encryption/aes_encryption_strategy"
-	depsssrec "github.com/openfort-xyz/shield/internal/adapters/encryption/deprecated_sss_reconstruction_strategy"
-	plnbldr "github.com/openfort-xyz/shield/internal/adapters/encryption/plain_builder"
-	sessbldr "github.com/openfort-xyz/shield/internal/adapters/encryption/session_builder"
-	sssrec "github.com/openfort-xyz/shield/internal/adapters/encryption/sss_reconstruction_strategy"
-	"github.com/openfort-xyz/shield/internal/core/domain/errors"
-	"github.com/openfort-xyz/shield/internal/core/ports/builders"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	domainErrors "github.com/openfort-xyz/shield/internal/core/domain/errors"
+	"github.com/openfort-xyz/shield/internal/core/domain/project"
+	"github.com/openfort-xyz/shield/internal/core/domain/share"
 	"github.com/openfort-xyz/shield/internal/core/ports/factories"
 	"github.com/openfort-xyz/shield/internal/core/ports/repositories"
-	"github.com/openfort-xyz/shield/internal/core/ports/strategies"
+	"github.com/openfort-xyz/shield/pkg/contexter"
+	"github.com/openfort-xyz/shield/pkg/cypher"
 )
+
+const recoveryChangeTTL = time.Minute
 
 type encryptionFactory struct {
 	encryptionPartsRepo repositories.EncryptionPartsRepository
@@ -19,33 +25,111 @@ type encryptionFactory struct {
 }
 
 func NewEncryptionFactory(encryptionPartsRepo repositories.EncryptionPartsRepository, projectRepo repositories.ProjectRepository) factories.EncryptionFactory {
-	return &encryptionFactory{
-		encryptionPartsRepo: encryptionPartsRepo,
-		projectRepo:         projectRepo,
-	}
+	return &encryptionFactory{encryptionPartsRepo: encryptionPartsRepo, projectRepo: projectRepo}
 }
 
-func (e *encryptionFactory) CreateEncryptionKeyBuilder(builderType factories.EncryptionKeyBuilderType, projectMigrated bool, sessionPolicy factories.EncryptionSessionPolicy) (builders.EncryptionKeyBuilder, error) {
-	var reconstructionStrategy strategies.Reconstructor
-	if projectMigrated {
-		reconstructionStrategy = sssrec.NewSSSReconstructionStrategy()
-	} else {
-		reconstructionStrategy = depsssrec.NewSSSReconstructionStrategy()
+// RebuildKey never migrates a project: the pre-migration key is the stored
+// part alone, so nothing here proves the caller's part, and a migration would
+// bind the project's key to it.
+func (e *encryptionFactory) RebuildKey(ctx context.Context, projectID string, source factories.KeySource) (*share.EncryptionGuard, error) {
+	migrated, err := e.projectRepo.HasSuccessfulMigration(ctx, projectID)
+	if err != nil {
+		return nil, err
 	}
-	switch builderType {
-	case factories.Plain:
-		return plnbldr.NewEncryptionKeyBuilder(e.projectRepo, reconstructionStrategy), nil
-	case factories.Session:
-		return sessbldr.NewEncryptionKeyBuilder(e.encryptionPartsRepo, e.projectRepo, reconstructionStrategy, sessionPolicy), nil
+	stored, err := e.projectRepo.GetEncryptionKey(ctx, projectID)
+	if err != nil {
+		return nil, err
 	}
 
-	return nil, errors.ErrInvalidEncryptionKeyBuilderType
+	// Last, so a failed read does not use up the session.
+	part := source.Part
+	if part == "" && source.Session != "" {
+		if part, err = e.takeSession(ctx, source); err != nil {
+			return nil, err
+		}
+	}
+	mismatch := fmt.Errorf("key from the %s: %w", source, domainErrors.ErrInvalidEncryptionPart)
+	if part == "" || stored.Part == "" {
+		return nil, mismatch
+	}
+
+	reconstruct := project.ReconstructLegacyKey
+	if migrated {
+		reconstruct = project.ReconstructKey
+	}
+	key, err := reconstruct(stored.Part, project.ProjectPart(part))
+	if err != nil || (stored.KeyCheck != nil && !cypher.VerifyKeyCheck(key, string(*stored.KeyCheck))) {
+		return nil, mismatch
+	}
+	return &share.EncryptionGuard{ProjectID: projectID, StoredPart: stored.Part, Migrated: migrated, Key: key}, nil
 }
 
-func (e *encryptionFactory) CreateReconstructionStrategy() strategies.ReconstructionStrategy {
-	return sssrec.NewSSSReconstructionStrategy()
+// takeSession consumes a session and returns the part it holds.
+func (e *encryptionFactory) takeSession(ctx context.Context, source factories.KeySource) (string, error) {
+	key := share.EncryptionSessionKey(source.Session)
+	data, err := e.encryptionPartsRepo.Get(ctx, key)
+	if errors.Is(err, domainErrors.ErrDataInDBNotFound) {
+		return "", domainErrors.ErrInvalidEncryptionSession
+	}
+	if err != nil {
+		return "", err
+	}
+	var session share.EncryptionPart
+	if err := json.Unmarshal([]byte(data), &session); err != nil {
+		return "", err
+	}
+
+	// Rejected before the delete below, so presenting someone else's session
+	// does not burn it for its owner.
+	if session.ProjectID != contexter.GetProjectID(ctx) {
+		return "", domainErrors.ErrInvalidEncryptionSession
+	}
+	if source.Policy != factories.OTPOptional {
+		// The project backend may name the user by either ID its auth provider issues.
+		if session.UserID == "" ||
+			(session.UserID != contexter.GetExternalUserID(ctx) && session.UserID != contexter.GetAltExternalUserID(ctx)) {
+			return "", domainErrors.ErrInvalidEncryptionSession
+		}
+		signupAllowed := source.Policy == factories.OTPOrSignup && session.SignupOnly
+		if !session.OTPVerified && !signupAllowed {
+			return "", domainErrors.ErrOTPVerificationRequired
+		}
+		if session.ProviderID == "" || session.ProviderID != contexter.GetProviderID(ctx) {
+			return "", domainErrors.ErrInvalidEncryptionSession
+		}
+	}
+
+	// Of concurrent requests with one session, only the one that deletes it
+	// may use it.
+	err = e.encryptionPartsRepo.Delete(ctx, key)
+	if errors.Is(err, domainErrors.ErrDataInDBNotFound) {
+		return "", domainErrors.ErrInvalidEncryptionSession
+	}
+	return session.EncPart, err
 }
 
-func (e *encryptionFactory) CreateEncryptionStrategy(key string) strategies.EncryptionStrategy {
-	return aesencryptionstrategy.NewAESEncryptionStrategy(key)
+func recoveryChangeBinding(ctx context.Context, shareID, ciphertext string) string {
+	binding := cypher.Fingerprint(
+		contexter.GetProjectID(ctx), contexter.GetProviderID(ctx), contexter.GetUserID(ctx), shareID, ciphertext,
+	)
+	return hex.EncodeToString(binding[:])
+}
+
+func (e *encryptionFactory) GrantRecoveryChange(ctx context.Context, sessionID, shareID, ciphertext string) error {
+	return e.encryptionPartsRepo.Set(ctx, "recovery-change:"+sessionID, recoveryChangeBinding(ctx, shareID, ciphertext), recoveryChangeTTL)
+}
+
+func (e *encryptionFactory) ConsumeRecoveryChange(ctx context.Context, sessionID, shareID, ciphertext string) error {
+	key := "recovery-change:" + sessionID
+	binding, err := e.encryptionPartsRepo.Get(ctx, key)
+	if err == nil {
+		if binding != recoveryChangeBinding(ctx, shareID, ciphertext) {
+			return domainErrors.ErrInvalidEncryptionSession
+		}
+		err = e.encryptionPartsRepo.Delete(ctx, key)
+	}
+	if errors.Is(err, domainErrors.ErrDataInDBNotFound) {
+		return domainErrors.ErrOTPVerificationRequired
+	}
+	return err
 }

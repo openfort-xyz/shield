@@ -1,158 +1,83 @@
+// Package sharesvc stores and finds shares within their owner's keychain.
 package sharesvc
 
 import (
 	"context"
 	"errors"
-	"log/slog"
 
 	"github.com/google/uuid"
-	"github.com/openfort-xyz/shield/internal/core/domain/keychain"
-
 	domainErrors "github.com/openfort-xyz/shield/internal/core/domain/errors"
-	"github.com/openfort-xyz/shield/internal/core/ports/factories"
-
+	"github.com/openfort-xyz/shield/internal/core/domain/keychain"
 	"github.com/openfort-xyz/shield/internal/core/domain/share"
 	"github.com/openfort-xyz/shield/internal/core/ports/repositories"
-	"github.com/openfort-xyz/shield/internal/core/ports/services"
 	"github.com/openfort-xyz/shield/pkg/contexter"
-	"github.com/openfort-xyz/shield/pkg/logger"
+	"github.com/openfort-xyz/shield/pkg/cypher"
 )
 
-type service struct {
-	repo              repositories.ShareRepository
-	keychainRepo      repositories.KeychainRepository
-	logger            *slog.Logger
-	encryptionFactory factories.EncryptionFactory
+type Service struct {
+	repo         repositories.ShareRepository
+	keychainRepo repositories.KeychainRepository
 }
 
-var _ services.ShareService = (*service)(nil)
-
-func New(repo repositories.ShareRepository, keychainRepo repositories.KeychainRepository, encryptionFactory factories.EncryptionFactory) services.ShareService {
-	return &service{
-		repo:              repo,
-		keychainRepo:      keychainRepo,
-		logger:            logger.New("share_service"),
-		encryptionFactory: encryptionFactory,
-	}
+func New(repo repositories.ShareRepository, keychainRepo repositories.KeychainRepository) *Service {
+	return &Service{repo: repo, keychainRepo: keychainRepo}
 }
 
-func (s *service) Create(ctx context.Context, shr *share.Share, opts ...services.ShareOption) (err error) {
-	s.logger.InfoContext(ctx, "creating share", slog.String("user_id", shr.UserID))
-
-	var o services.ShareOptions
-	for _, opt := range opts {
-		opt(&o)
-	}
-
+// Create stores the share in its owner's keychain. A project-entropy share is
+// encrypted under its guard's key first.
+func (s *Service) Create(ctx context.Context, shr *share.Share) (err error) {
 	if shr.RequiresEncryption() {
-		if o.EncryptionKey == nil {
+		if shr.EncryptionGuard == nil {
 			return domainErrors.ErrEncryptionPartRequired
 		}
-
-		cypher := s.encryptionFactory.CreateEncryptionStrategy(*o.EncryptionKey)
-		shr.Secret, err = cypher.Encrypt(shr.Secret)
-		if err != nil {
-			s.logger.ErrorContext(ctx, "failed to encrypt secret", logger.Error(err))
+		if shr.Secret, err = cypher.Encrypt(shr.Secret, shr.EncryptionGuard.Key); err != nil {
 			return err
 		}
 	}
 
-	err = s.validateKeychain(ctx, shr)
-	if err != nil {
-		s.logger.ErrorContext(ctx, "failed to validate keychain", logger.Error(err))
-		return err
+	if shr.KeychainID == nil {
+		userKeychain, err := s.Keychain(ctx, shr.UserID)
+		if err != nil {
+			return err
+		}
+		shr.KeychainID = &userKeychain.ID
+	} else {
+		userKeychain, err := s.keychainRepo.Get(ctx, *shr.KeychainID)
+		if err != nil {
+			return err
+		}
+		if userKeychain.UserID != shr.UserID {
+			return domainErrors.ErrKeychainNotFound
+		}
 	}
 
 	if shr.Reference == nil || *shr.Reference == "" {
 		ref := share.DefaultReference
 		shr.Reference = &ref
 	}
-
-	err = s.repo.Create(ctx, shr)
-	if err != nil {
-		s.logger.ErrorContext(ctx, "failed to create share", logger.Error(err))
-		return err
-	}
-
-	return nil
+	return s.repo.Create(ctx, shr)
 }
 
-func (s *service) Find(ctx context.Context, userID string, keychainID, reference *string) (*share.Share, error) {
-	s.logger.InfoContext(ctx, "finding share", slog.String("user_id", userID))
-
-	if keychainID == nil && reference != nil {
+// Find returns the user's share with reference, or their default share when
+// it is nil: the share from before keychains if they have one (whatever its
+// reference, as migrating it renames it), else the one named default.
+func (s *Service) Find(ctx context.Context, userID string, reference *string) (*share.Share, error) {
+	if reference != nil {
 		return s.repo.GetByReferenceForProjectAndUserID(ctx, *reference, contexter.GetProjectID(ctx), userID)
 	}
-
-	if keychainID == nil {
-		shr, err := s.repo.GetByUserID(ctx, userID)
-		if err != nil && !errors.Is(err, domainErrors.ErrShareNotFound) {
-			s.logger.ErrorContext(ctx, "failed to get share by user ID", logger.Error(err))
-			return nil, err
-		}
-
-		if err == nil {
-			return shr, nil
-		}
-
-		userKeychain, err := s.getOrCreateKeychain(ctx, userID)
-		if err != nil {
-			s.logger.ErrorContext(ctx, "failed to get or create keychain", logger.Error(err))
-			return nil, err
-		}
-
-		keychainID = &userKeychain.ID
+	shr, err := s.repo.GetByUserID(ctx, userID)
+	if errors.Is(err, domainErrors.ErrShareNotFound) {
+		return s.repo.GetByReferenceForProjectAndUserID(ctx, share.DefaultReference, contexter.GetProjectID(ctx), userID)
 	}
-
-	if reference == nil {
-		return s.repo.GetByReferenceAndKeychain(ctx, share.DefaultReference, *keychainID)
-	}
-
-	return s.repo.GetByReferenceAndKeychain(ctx, *reference, *keychainID)
+	return shr, err
 }
 
-func (s *service) validateKeychain(ctx context.Context, shr *share.Share) error {
-	if shr.KeychainID == nil {
-		userKeychain, err := s.getOrCreateKeychain(ctx, shr.UserID)
-		if err != nil {
-			return err
-		}
-
-		shr.KeychainID = &userKeychain.ID
-		return nil
-	}
-
-	usrKeychain, err := s.keychainRepo.Get(ctx, *shr.KeychainID)
-	if err != nil {
-		return err
-	}
-
-	if usrKeychain.UserID != shr.UserID {
-		return domainErrors.ErrKeychainNotFound
-	}
-
-	return nil
-}
-
-func (s *service) getOrCreateKeychain(ctx context.Context, userID string) (*keychain.Keychain, error) {
+// Keychain returns the user's keychain, creating it on first use.
+func (s *Service) Keychain(ctx context.Context, userID string) (*keychain.Keychain, error) {
 	userKeychain, err := s.keychainRepo.GetByUserID(ctx, userID)
-	if err == nil {
-		return userKeychain, nil
-	}
-
 	if !errors.Is(err, domainErrors.ErrKeychainNotFound) {
-		return nil, err
+		return userKeychain, err
 	}
-
-	userKeychain = &keychain.Keychain{
-		ID:     uuid.NewString(),
-		UserID: userID,
-	}
-
-	err = s.keychainRepo.Create(ctx, userKeychain)
-	if err != nil {
-		return nil, err
-	}
-
-	return userKeychain, nil
+	userKeychain = &keychain.Keychain{ID: uuid.NewString(), UserID: userID}
+	return userKeychain, s.keychainRepo.Create(ctx, userKeychain)
 }

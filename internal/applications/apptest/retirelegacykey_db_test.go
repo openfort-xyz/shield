@@ -4,13 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	domainErrors "github.com/openfort-xyz/shield/internal/core/domain/errors"
 	"testing"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
 	"github.com/openfort-xyz/shield/internal/adapters/repositories/sql/dbtest"
-	"github.com/openfort-xyz/shield/internal/applications/projectapp"
 	"github.com/openfort-xyz/shield/internal/applications/shareapp"
 	"github.com/openfort-xyz/shield/internal/core/domain/share"
 )
@@ -162,8 +162,8 @@ func TestRetireLegacyKey_ProjectWithoutProjectShares(t *testing.T) {
 					t.Errorf("non-project share %s = %q, %v; want %q", reference, got, err, want)
 				}
 			}
-			if _, err := apps.Project.PrepareEncryptionKeyRotation(ctx, part); !errors.Is(err, projectapp.ErrUnverifiableEncryptionKey) {
-				t.Errorf("prepare before any project share: err = %v, want %v", err, projectapp.ErrUnverifiableEncryptionKey)
+			if _, err := apps.Project.PrepareEncryptionKeyRotation(ctx, part); !errors.Is(err, domainErrors.ErrUnverifiableEncryptionKey) {
+				t.Errorf("prepare before any project share: err = %v, want %v", err, domainErrors.ErrUnverifiableEncryptionKey)
 			}
 
 			wallet := "wallet-" + p.ID[:8]
@@ -178,8 +178,8 @@ func TestRetireLegacyKey_ProjectWithoutProjectShares(t *testing.T) {
 			assertSharesDecrypt(t, apps, p, part, 1)
 
 			otherPart := randomPart(t)
-			if _, err := readShare(apps, p, wallet, shareapp.WithEncryptionPart(otherPart)); !errors.Is(err, shareapp.ErrInvalidEncryptionPart) {
-				t.Errorf("read with another part: err = %v, want %v", err, shareapp.ErrInvalidEncryptionPart)
+			if _, err := readShare(apps, p, wallet, shareapp.WithEncryptionPart(otherPart)); !errors.Is(err, domainErrors.ErrInvalidEncryptionPart) {
+				t.Errorf("read with another part: err = %v, want %v", err, domainErrors.ErrInvalidEncryptionPart)
 			}
 			stray := "stray-" + p.ID[:8]
 			err = apps.Share.RegisterShare(UserContext(p), &share.Share{Secret: "x", Entropy: share.EntropyProject, Reference: &stray},
@@ -188,11 +188,11 @@ func TestRetireLegacyKey_ProjectWithoutProjectShares(t *testing.T) {
 				t.Errorf("write with another part before the project has a key check: %v", err)
 			}
 
-			if _, err := apps.Project.PrepareEncryptionKeyRotation(ctx, otherPart); !errors.Is(err, projectapp.ErrInvalidEncryptionPart) {
-				t.Errorf("prepare with another part: err = %v, want %v", err, projectapp.ErrInvalidEncryptionPart)
+			if _, err := apps.Project.PrepareEncryptionKeyRotation(ctx, otherPart); !errors.Is(err, domainErrors.ErrInvalidEncryptionPart) {
+				t.Errorf("prepare with another part: err = %v, want %v", err, domainErrors.ErrInvalidEncryptionPart)
 			}
-			if _, err := apps.Project.PrepareEncryptionKeyRotation(ctx, part); !errors.Is(err, projectapp.ErrInvalidEncryptionPart) {
-				t.Errorf("prepare while a share under another part exists: err = %v, want %v", err, projectapp.ErrInvalidEncryptionPart)
+			if _, err := apps.Project.PrepareEncryptionKeyRotation(ctx, part); !errors.Is(err, domainErrors.ErrInvalidEncryptionPart) {
+				t.Errorf("prepare while a share under another part exists: err = %v, want %v", err, domainErrors.ErrInvalidEncryptionPart)
 			}
 			dbtest.Exec(t, apps.DB, `DELETE FROM shld_shares WHERE user_id = ? AND reference = ?`, p.UserID, stray)
 			newPart, err := apps.Project.PrepareEncryptionKeyRotation(ctx, part)
@@ -201,8 +201,8 @@ func TestRetireLegacyKey_ProjectWithoutProjectShares(t *testing.T) {
 			}
 			err = apps.Share.RegisterShare(UserContext(p), &share.Share{Secret: "x", Entropy: share.EntropyProject, Reference: &stray},
 				shareapp.WithEncryptionPart(otherPart))
-			if !errors.Is(err, shareapp.ErrInvalidEncryptionPart) {
-				t.Errorf("write with another part once the project has a key check: err = %v, want %v", err, shareapp.ErrInvalidEncryptionPart)
+			if !errors.Is(err, domainErrors.ErrInvalidEncryptionPart) {
+				t.Errorf("write with another part once the project has a key check: err = %v, want %v", err, domainErrors.ErrInvalidEncryptionPart)
 			}
 			if committed, err := apps.Project.CommitEncryptionKeyRotation(ctx, part, newPart); err != nil || !committed {
 				t.Fatalf("commit: committed = %v, err = %v", committed, err)
@@ -251,13 +251,13 @@ func TestRetireLegacyKey_ProjectWithProjectShare(t *testing.T) {
 
 		row := uuid.NewString()
 		dbtest.Exec(t, apps.DB, `INSERT INTO shld_shamir_migrations (id, project_id, success) VALUES (?, ?, true)`, row, p.ID)
-		if _, err := readShare(apps, p, reference, shareapp.WithEncryptionPart(part)); !errors.Is(err, shareapp.ErrInvalidEncryptionPart) {
-			t.Errorf("read with the project's part after a direct insert: err = %v, want %v", err, shareapp.ErrInvalidEncryptionPart)
+		if _, err := readShare(apps, p, reference, shareapp.WithEncryptionPart(part)); !errors.Is(err, domainErrors.ErrInvalidEncryptionPart) {
+			t.Errorf("read with the project's part after a direct insert: err = %v, want %v", err, domainErrors.ErrInvalidEncryptionPart)
 		}
 
 		dbtest.Exec(t, apps.DB, `DELETE FROM shld_shamir_migrations WHERE id = ?`, row)
-		if _, err := readShare(apps, p, reference, shareapp.WithEncryptionPart(part)); !errors.Is(err, shareapp.ErrInvalidEncryptionPart) {
-			t.Errorf("read on the same process after deleting the row: err = %v, want %v", err, shareapp.ErrInvalidEncryptionPart)
+		if _, err := readShare(apps, p, reference, shareapp.WithEncryptionPart(part)); !errors.Is(err, domainErrors.ErrInvalidEncryptionPart) {
+			t.Errorf("read on the same process after deleting the row: err = %v, want %v", err, domainErrors.ErrInvalidEncryptionPart)
 		}
 		restarted := New(t)
 		if got, err := readShare(restarted, p, reference, shareapp.WithEncryptionPart(part)); err != nil || got != "wallet" {

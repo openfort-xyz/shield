@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/openfort-xyz/shield/internal/adapters/repositories/sql/dbtest"
 	"github.com/openfort-xyz/shield/internal/applications/shareapp"
+	"github.com/openfort-xyz/shield/internal/core/domain/project"
 	"github.com/openfort-xyz/shield/internal/core/domain/share"
 	"github.com/openfort-xyz/shield/pkg/contexter"
 )
@@ -43,7 +44,7 @@ func (a Apps) Seed2FAProject(t *testing.T) (dbtest.Project, string) {
 	p, part := a.SeedEncryptedProject(t)
 	a.customProvider(t, p)
 	ctx := ProjectContext(p)
-	if err := a.ProjectSvc.SaveProjectRateLimits(ctx, p.ID, 20, 20); err != nil {
+	if err := a.ProjectRepo.SaveProjectRateLimits(ctx, &project.RateLimit{ProjectID: p.ID, SMSRequestsPerHour: 20, EmailRequestsPerHour: 20}); err != nil {
 		t.Fatalf("SaveProjectRateLimits: %v", err)
 	}
 	if err := a.Project.Enable2FA(ctx); err != nil {

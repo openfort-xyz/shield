@@ -1,7 +1,8 @@
 package sql
 
 import (
-	"fmt"
+	"cmp"
+	"errors"
 	"net/url"
 	"strconv"
 	"time"
@@ -47,25 +48,20 @@ func GetConfigFromEnv() (*Config, error) {
 }
 
 func (c *Config) postgresDSN() (string, error) {
-	if c.SSLMode == "" {
-		c.SSLMode = "disable"
+	if c.Host == "" || c.DBName == "" {
+		return "", errors.New("invalid postgres config: host and dbname are required")
 	}
-
-	q := url.Values{}
-	q.Set("sslmode", c.SSLMode)
-	if c.TimeZone != "" {
-		q.Set("TimeZone", c.TimeZone)
+	q := url.Values{"sslmode": {cmp.Or(c.SSLMode, "disable")}}
+	for name, value := range map[string]string{
+		"TimeZone":    c.TimeZone,
+		"sslrootcert": c.SSLRootCert,
+		"sslcert":     c.SSLCert,
+		"sslkey":      c.SSLKey,
+	} {
+		if value != "" {
+			q.Set(name, value)
+		}
 	}
-	if c.SSLRootCert != "" {
-		q.Set("sslrootcert", c.SSLRootCert)
-	}
-	if c.SSLCert != "" {
-		q.Set("sslcert", c.SSLCert)
-	}
-	if c.SSLKey != "" {
-		q.Set("sslkey", c.SSLKey)
-	}
-
 	u := url.URL{
 		Scheme:   "postgres",
 		User:     url.UserPassword(c.User, c.Pass),
@@ -73,10 +69,5 @@ func (c *Config) postgresDSN() (string, error) {
 		Path:     "/" + c.DBName,
 		RawQuery: q.Encode(),
 	}
-
-	if c.Host == "" || c.DBName == "" {
-		return "", fmt.Errorf("invalid postgres config: host and dbname are required")
-	}
-
 	return u.String(), nil
 }

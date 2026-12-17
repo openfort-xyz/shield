@@ -4,13 +4,14 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 
-	"github.com/codahale/sss"
 	"github.com/openfort-xyz/shield/pkg/random"
 )
 
@@ -18,83 +19,51 @@ import (
 // authenticate under the given key: the key is wrong or the data was altered.
 var ErrAuthenticationFailed = errors.New("authentication failed")
 
-func Encrypt(plaintext, key string) (string, error) {
+// newGCM returns AES-GCM under a base64 key.
+func newGCM(key string) (cipher.AEAD, error) {
 	keyBytes, err := base64.StdEncoding.DecodeString(key)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-
 	block, err := aes.NewCipher(keyBytes)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-
-	aesGCM, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", err
-	}
-
-	nonce, err := random.GenerateRandomBytes(aesGCM.NonceSize())
-	if err != nil {
-		return "", err
-	}
-
-	ciphertext := aesGCM.Seal(nonce, nonce, []byte(plaintext), nil)
-	return base64.StdEncoding.EncodeToString(ciphertext), nil
+	return cipher.NewGCM(block)
 }
 
+// Encrypt returns base64(nonce || AES-GCM ciphertext) of plaintext.
+func Encrypt(plaintext, key string) (string, error) {
+	gcm, err := newGCM(key)
+	if err != nil {
+		return "", err
+	}
+	nonce, err := random.GenerateRandomBytes(gcm.NonceSize())
+	if err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(gcm.Seal(nonce, nonce, []byte(plaintext), nil)), nil
+}
+
+// Decrypt reverses Encrypt. It fails with ErrAuthenticationFailed when key is
+// not the one the text was encrypted under.
 func Decrypt(encrypted, key string) (string, error) {
-	encryptedBytes, err := base64.StdEncoding.DecodeString(encrypted)
+	data, err := base64.StdEncoding.DecodeString(encrypted)
 	if err != nil {
 		return "", err
 	}
-
-	keyBytes, err := base64.StdEncoding.DecodeString(key)
+	gcm, err := newGCM(key)
 	if err != nil {
 		return "", err
 	}
-
-	block, err := aes.NewCipher(keyBytes)
-	if err != nil {
-		return "", err
-	}
-
-	aesGCM, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", err
-	}
-
-	nonceSize := aesGCM.NonceSize()
-	if len(encryptedBytes) < nonceSize {
+	if len(data) < gcm.NonceSize() {
 		return "", errors.New("ciphertext too short")
 	}
-
-	nonce, ciphertext := encryptedBytes[:nonceSize], encryptedBytes[nonceSize:]
-	plaintext, err := aesGCM.Open(nil, nonce, ciphertext, nil)
+	plaintext, err := gcm.Open(nil, data[:gcm.NonceSize()], data[gcm.NonceSize():], nil)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrAuthenticationFailed, err)
 	}
-
 	return string(plaintext), nil
-}
-
-func ReconstructEncryptionKey(part1, part2 string) (string, error) {
-	rawPart1, err := base64.StdEncoding.DecodeString(part1)
-	if err != nil {
-		return "", err
-	}
-	rawPart2, err := base64.StdEncoding.DecodeString(part2)
-	if err != nil {
-		return "", err
-	}
-
-	subset := make(map[byte][]byte, 2)
-	subset[0] = rawPart1
-	subset[1] = rawPart2
-
-	key := sss.Combine(subset)
-
-	return base64.StdEncoding.EncodeToString(key), nil
 }
 
 const keyCheckDomain = "openfort-shield/encryption-key-check/v1"
@@ -119,4 +88,19 @@ func VerifyKeyCheck(key, keyCheck string) bool {
 		return false
 	}
 	return hmac.Equal([]byte(got), []byte(keyCheck))
+}
+
+var processKey = func() []byte {
+	key := make([]byte, sha256.Size)
+	_, _ = rand.Read(key) // never fails: crypto/rand aborts the process instead
+	return key
+}()
+
+// Fingerprint identifies parts within this process. It is keyed with a random
+// per-process key, so a leaked fingerprint cannot be used to guess the secrets
+// behind it. Only the last part may contain NUL bytes.
+func Fingerprint(parts ...string) [sha256.Size]byte {
+	mac := hmac.New(sha256.New, processKey)
+	mac.Write([]byte(strings.Join(parts, "\x00")))
+	return [sha256.Size]byte(mac.Sum(nil))
 }

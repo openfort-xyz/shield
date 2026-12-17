@@ -2,6 +2,7 @@ package apptest
 
 import (
 	"errors"
+	domainErrors "github.com/openfort-xyz/shield/internal/core/domain/errors"
 	"testing"
 
 	"github.com/openfort-xyz/shield/internal/applications/shareapp"
@@ -27,8 +28,8 @@ func TestRegisterShare_DuringRotation_IsNotPersisted(t *testing.T) {
 	newPart := apps.RotateOutOfBand(t, p, part)
 	close(parking.Release)
 
-	if err := <-errc; !errors.Is(err, shareapp.ErrEncryptionPartChanged) {
-		t.Errorf("RegisterShare racing a rotation: err = %v, want %v", err, shareapp.ErrEncryptionPartChanged)
+	if err := <-errc; !errors.Is(err, domainErrors.ErrEncryptionPartChanged) {
+		t.Errorf("RegisterShare racing a rotation: err = %v, want %v", err, domainErrors.ErrEncryptionPartChanged)
 	}
 	if n := apps.ShareCount(t, p); n != 0 {
 		_, err := apps.Share.GetShare(UserContext(p), shareapp.WithEncryptionPart(newPart))
@@ -59,8 +60,8 @@ func TestUpdateShare_DuringRotation_IsNotPersisted(t *testing.T) {
 	newPart := apps.RotateOutOfBand(t, p, part)
 	close(parking.Release)
 
-	if err := <-errc; !errors.Is(err, shareapp.ErrEncryptionPartChanged) {
-		t.Errorf("UpdateShare racing a rotation: err = %v, want %v", err, shareapp.ErrEncryptionPartChanged)
+	if err := <-errc; !errors.Is(err, domainErrors.ErrEncryptionPartChanged) {
+		t.Errorf("UpdateShare racing a rotation: err = %v, want %v", err, domainErrors.ErrEncryptionPartChanged)
 	}
 	got, err := apps.Share.GetShare(ctx, shareapp.WithEncryptionPart(newPart))
 	if err != nil {

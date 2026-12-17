@@ -5,7 +5,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	sssrec "github.com/openfort-xyz/shield/internal/adapters/encryption/sss_reconstruction_strategy"
 	"github.com/openfort-xyz/shield/internal/adapters/repositories/sql/dbtest"
 	"github.com/openfort-xyz/shield/internal/core/domain/project"
 	"github.com/openfort-xyz/shield/internal/core/domain/share"
@@ -21,13 +20,12 @@ import (
 // place. It returns the new project part.
 func (a Apps) RotateOutOfBand(t *testing.T, p dbtest.Project, oldProjectPart string) string {
 	t.Helper()
-	strategy := sssrec.NewSSSReconstructionStrategy()
 
 	newKey, err := random.GenerateRandomString(32)
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
-	newStored, newProjectPart, err := strategy.Split(newKey)
+	newStored, newProjectPart, err := project.SplitKey(newKey)
 	if err != nil {
 		t.Fatalf("split: %v", err)
 	}
@@ -41,7 +39,7 @@ func (a Apps) RotateOutOfBand(t *testing.T, p dbtest.Project, oldProjectPart str
 		if err := tx.Raw(`SELECT part FROM shld_encryption_parts WHERE project_id = ? FOR UPDATE`, p.ID).Scan(&oldStored).Error; err != nil {
 			return err
 		}
-		oldKey, err := strategy.Reconstruct(project.StoredPart(oldStored), project.ProjectPart(oldProjectPart))
+		oldKey, err := project.ReconstructKey(project.StoredPart(oldStored), project.ProjectPart(oldProjectPart))
 		if err != nil {
 			return err
 		}

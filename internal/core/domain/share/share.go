@@ -1,6 +1,127 @@
 package share
 
-import "github.com/openfort-xyz/shield/internal/core/domain/project"
+import (
+	"fmt"
+	"regexp"
+
+	"github.com/openfort-xyz/shield/internal/core/domain/project"
+)
+
+// DefaultReference names a share stored without a reference.
+const DefaultReference = "default"
+
+// Entropy is how a share is encrypted, named as callers and the database
+// name it.
+type Entropy string
+
+const (
+	EntropyNone    Entropy = "none"
+	EntropyUser    Entropy = "user"
+	EntropyProject Entropy = "project"
+	EntropyPasskey Entropy = "passkey"
+)
+
+// StorageMethodID is a row ID of shld_share_storage_methods.
+type StorageMethodID int32
+
+const (
+	StorageMethodShield StorageMethodID = iota
+	StorageMethodGoogleDrive
+	StorageMethodICloud
+)
+
+func (s StorageMethodID) IsValid() bool {
+	return s >= StorageMethodShield && s <= StorageMethodICloud
+}
+
+type StorageMethod struct {
+	ID   int32  `json:"id"`
+	Name string `json:"name"`
+}
+
+// EncryptionParameters describe how the user derived a user-entropy key.
+type EncryptionParameters struct {
+	Salt       string `json:"salt,omitempty"`
+	Iterations int    `json:"iterations,omitempty"`
+	Length     int    `json:"length,omitempty"`
+	Digest     string `json:"digest,omitempty"`
+}
+
+// OrNil returns nil when no parameter is set.
+func (p EncryptionParameters) OrNil() *EncryptionParameters {
+	if p == (EncryptionParameters{}) {
+		return nil
+	}
+	return &p
+}
+
+type PasskeyReference struct {
+	PasskeyID  string `json:"passkey_id"`
+	PasskeyEnv *PasskeyEnv
+}
+
+type PasskeyEnv struct {
+	Name      *string `json:"name"`
+	OS        *string `json:"os"`
+	OSVersion *string `json:"osVersion"`
+	Device    *string `json:"device"`
+}
+
+var passkeyEnvPattern = regexp.MustCompile(`^name=([^;]+);os=([^;]+);osVersion=([^;]+);device=([^;]+)$`)
+
+// ParsePasskeyEnv reads the form Format stores; nil when s is not in it.
+func ParsePasskeyEnv(s *string) *PasskeyEnv {
+	if s == nil {
+		return nil
+	}
+	m := passkeyEnvPattern.FindStringSubmatch(*s)
+	if m == nil {
+		return nil
+	}
+	return &PasskeyEnv{Name: &m[1], OS: &m[2], OSVersion: &m[3], Device: &m[4]}
+}
+
+// Format returns the stored form of the environment, nil for none.
+func (e *PasskeyEnv) Format() *string {
+	if e == nil {
+		return nil
+	}
+	orUnknown := func(s *string) string {
+		if s == nil {
+			return "unknown"
+		}
+		return *s
+	}
+	s := fmt.Sprintf("name=%s;os=%s;osVersion=%s;device=%s",
+		orUnknown(e.Name), orUnknown(e.OS), orUnknown(e.OSVersion), orUnknown(e.Device))
+	return &s
+}
+
+// RecoveryInfo is how a share can be recovered.
+type RecoveryInfo struct {
+	Entropy    Entropy
+	PasskeyID  *string
+	PasskeyEnv *string
+}
+
+// EncryptionPart is an encryption session record: the project's half of the
+// key, held for one use in the project it was minted for. UserID is the
+// external user ID it was minted for.
+type EncryptionPart struct {
+	EncPart     string `json:"encryption_part"`
+	ProjectID   string `json:"project_id"`
+	ProviderID  string `json:"provider_id,omitempty"`
+	UserID      string `json:"user_id"`
+	OTPVerified bool   `json:"otp_verified"`
+	SignupOnly  bool   `json:"signup_only,omitempty"`
+}
+
+// EncryptionSessionKey is the store key of a session. Session IDs reach the
+// store from callers, and OTP records share it, so sessions get their own
+// prefix.
+func EncryptionSessionKey(sessionID string) string {
+	return "encryption_session:" + sessionID
+}
 
 type Share struct {
 	ID                   string
@@ -44,5 +165,3 @@ type EncryptionGuard struct {
 func (s *Share) RequiresEncryption() bool {
 	return s.Entropy == EntropyProject
 }
-
-const DefaultReference = "default"

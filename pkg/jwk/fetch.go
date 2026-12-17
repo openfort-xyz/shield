@@ -211,7 +211,9 @@ func (k *keySets) get(urls []string) (keyfunc.Keyfunc, error) {
 	k.sets[key] = set
 	k.mu.Unlock()
 
-	var override keyfunc.Override
+	// A token naming an unknown key must not hold its request for up to a
+	// minute until the set may be refreshed again, which is the default.
+	override := keyfunc.Override{RateLimitWaitMax: time.Second}
 	if k.client != nil {
 		override.Client = k.client
 		override.HTTPTimeout = fetchTimeout

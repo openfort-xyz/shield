@@ -3,49 +3,35 @@ package shareapp
 import "github.com/openfort-xyz/shield/internal/core/ports/factories"
 
 type options struct {
-	encryptionPart        *string
-	encryptionSession     *string
-	sessionPolicy         factories.EncryptionSessionPolicy
+	key                   factories.KeySource
 	preregistration       bool
 	recoveryChangeSession string
 }
 
-// partSource names where the caller's half of the encryption key came from,
-// so a log line can attribute a key mismatch to the right input.
-func (o options) partSource() string {
-	switch {
-	case o.encryptionPart != nil && *o.encryptionPart != "":
-		return "part"
-	case o.encryptionSession != nil && *o.encryptionSession != "":
-		return "session"
-	default:
-		return ""
-	}
-}
-
+// Option is one input of a request. An empty value is the same as none.
 type Option func(*options)
 
-func WithEncryptionPart(encryptionPart string) Option {
-	return func(o *options) {
-		o.encryptionPart = &encryptionPart
+func newOptions(opts []Option) options {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
 	}
+	return o
 }
 
-func WithRecoveryChangeSession(sessionID string) Option {
-	return func(o *options) {
-		o.recoveryChangeSession = sessionID
-	}
+func WithEncryptionPart(encryptionPart string) Option {
+	return func(o *options) { o.key.Part = encryptionPart }
 }
 
 func WithEncryptionSession(encryptionSession string) Option {
-	return func(o *options) {
-		o.encryptionSession = &encryptionSession
-	}
+	return func(o *options) { o.key.Session = encryptionSession }
+}
+
+func WithRecoveryChangeSession(sessionID string) Option {
+	return func(o *options) { o.recoveryChangeSession = sessionID }
 }
 
 // AsPreregistration marks registration authenticated with the project's API secret.
 func AsPreregistration() Option {
-	return func(o *options) {
-		o.preregistration = true
-	}
+	return func(o *options) { o.preregistration = true }
 }

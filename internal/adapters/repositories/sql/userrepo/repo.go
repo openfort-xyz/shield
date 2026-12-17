@@ -4,7 +4,6 @@ import (
 	"context"
 	stdsql "database/sql"
 	"errors"
-	"log/slog"
 
 	domainErrors "github.com/openfort-xyz/shield/internal/core/domain/errors"
 
@@ -12,45 +11,30 @@ import (
 	"github.com/openfort-xyz/shield/internal/adapters/repositories/sql"
 	"github.com/openfort-xyz/shield/internal/core/domain/user"
 	"github.com/openfort-xyz/shield/internal/core/ports/repositories"
-	"github.com/openfort-xyz/shield/pkg/logger"
 	"gorm.io/gorm"
 )
 
 type repository struct {
-	db     *sql.Client
-	logger *slog.Logger
-	parser *parser
+	db *sql.Client
 }
 
-var _ repositories.UserRepository = (*repository)(nil)
-
 func New(db *sql.Client) repositories.UserRepository {
-	return &repository{
-		db:     db,
-		logger: logger.New("user_repository"),
-		parser: newParser(),
-	}
+	return &repository{db: db}
+}
+
+func (u *User) toDomain() *user.User {
+	return &user.User{ID: u.ID, ProjectID: u.ProjectID}
 }
 
 func (r *repository) Get(ctx context.Context, userID string) (*user.User, error) {
-	r.logger.InfoContext(ctx, "getting user", slog.String("user_id", userID))
-
 	dbUsr := &User{}
-	err := r.db.Where("id = ?", userID).First(dbUsr).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, domainErrors.ErrUserNotFound
-		}
-		r.logger.ErrorContext(ctx, "error getting user", logger.Error(err))
-		return nil, err
+	if err := r.db.WithContext(ctx).Where("id = ?", userID).First(dbUsr).Error; err != nil {
+		return nil, sql.OrNotFound(err, domainErrors.ErrUserNotFound)
 	}
-
-	return r.parser.toDomain(dbUsr), nil
+	return dbUsr.toDomain(), nil
 }
 
 func (r *repository) GetOrCreate(ctx context.Context, projectID, externalUserID, providerID string) (*user.User, error) {
-	r.logger.InfoContext(ctx, "getting or creating user by external user ID and provider ID")
-
 	dbUsr := &User{}
 	// Existing users, nearly every request, need no lock: the provider join
 	// applies the ownership check below. A miss takes the locked path.
@@ -61,10 +45,9 @@ func (r *repository) GetOrCreate(ctx context.Context, projectID, externalUserID,
 			projectID, externalUserID, providerID).
 		First(dbUsr).Error
 	if err == nil {
-		return r.parser.toDomain(dbUsr), nil
+		return dbUsr.toDomain(), nil
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
-		r.logger.ErrorContext(ctx, "error getting user", logger.Error(err))
 		return nil, err
 	}
 
@@ -109,11 +92,8 @@ func (r *repository) GetOrCreate(ctx context.Context, projectID, externalUserID,
 		}).Error
 	}, &stdsql.TxOptions{Isolation: stdsql.LevelReadCommitted})
 	if err != nil {
-		if !errors.Is(err, domainErrors.ErrProviderNotFound) {
-			r.logger.ErrorContext(ctx, "error getting or creating user", logger.Error(err))
-		}
 		return nil, err
 	}
 
-	return r.parser.toDomain(dbUsr), nil
+	return dbUsr.toDomain(), nil
 }

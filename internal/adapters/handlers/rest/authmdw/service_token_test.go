@@ -61,7 +61,7 @@ func (p projectByKey) GetByAPIKey(context.Context, string) (*project.Project, er
 func TestAuthenticateUser_DisabledProject(t *testing.T) {
 	now := time.Now()
 	reached := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	mdw := New(nil, nil, nil, projectByKey{proj: &project.Project{ID: "p", DisabledAt: &now}})
+	mdw := New(nil, nil, projectByKey{proj: &project.Project{ID: "p", DisabledAt: &now}}, nil)
 
 	got := serve(mdw.AuthenticateUser(reached), map[string]string{APIKeyHeader: "key", AuthProviderHeader: AuthenticationTypeCustom})
 	if got != http.StatusForbidden {

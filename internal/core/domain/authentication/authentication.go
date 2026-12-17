@@ -1,11 +1,5 @@
 package authentication
 
-type Authentication struct {
-	UserID    string
-	ProjectID string
-	Identity
-}
-
 // Identity is a user as the auth provider names it.
 type Identity struct {
 	ExternalUserID string

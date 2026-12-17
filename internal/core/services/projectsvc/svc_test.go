@@ -67,61 +67,6 @@ func TestService_Create(t *testing.T) {
 	}
 }
 
-func TestService_SetEncryptionKey(t *testing.T) {
-	mockRepo := new(projectmockrepo.MockProjectRepository)
-	svc := New(mockRepo, 60*time.Second)
-	ctx := context.Background()
-	testProjectID := "test-project-id"
-	testKey := &project.EncryptionKey{Part: "test-part"}
-
-	tc := []struct {
-		name    string
-		wantErr bool
-		err     error
-		mock    func()
-	}{
-		{
-			name:    "success",
-			wantErr: false,
-			mock: func() {
-				mockRepo.ExpectedCalls = nil
-				mockRepo.On("SetEncryptionKey", mock.Anything, testProjectID, testKey, mock.Anything).Return(nil)
-			},
-		},
-		{
-			name:    "encryption part already exists",
-			wantErr: true,
-			mock: func() {
-				mockRepo.ExpectedCalls = nil
-				mockRepo.On("SetEncryptionKey", mock.Anything, testProjectID, testKey, mock.Anything).Return(domainErrors.ErrEncryptionPartAlreadyExists)
-			},
-			err: domainErrors.ErrEncryptionPartAlreadyExists,
-		},
-		{
-			name:    "repository error on set encryption part",
-			wantErr: true,
-			mock: func() {
-				mockRepo.ExpectedCalls = nil
-				mockRepo.On("SetEncryptionKey", mock.Anything, testProjectID, testKey, mock.Anything).Return(errors.New("repository error"))
-			},
-		},
-	}
-
-	for _, tt := range tc {
-		t.Run(tt.name, func(t *testing.T) {
-			tt.mock()
-			err := svc.SetEncryptionKey(ctx, testProjectID, testKey, project.StillCurrent("key", "secret"))
-			if (err != nil) != tt.wantErr {
-				t.Errorf("SetEncryptionKey() error = %v, wantErr %v", err, tt.wantErr)
-			}
-
-			if tt.err != nil && !errors.Is(err, tt.err) {
-				t.Errorf("SetEncryptionKey() error = %v, wantErr %v", err, tt.err)
-			}
-		})
-	}
-}
-
 func TestService_CommitAPIKeyRotation(t *testing.T) {
 	future := time.Now().Add(time.Minute)
 	past := time.Now().Add(-time.Minute)

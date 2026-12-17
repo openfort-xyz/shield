@@ -14,10 +14,6 @@ type ProjectService interface {
 	// it from this process's API-key cache. It returns ErrProjectNotFound
 	// when no project has that key.
 	SetDisabled(ctx context.Context, apiKey string, disabled bool) error
-	SaveProjectRateLimits(ctx context.Context, projectID string, smsRateLimit int64, emaiRateLimit int64) error
-	// SetEncryptionKey stores the project's encryption key once check passes
-	// under the project row lock.
-	SetEncryptionKey(ctx context.Context, projectID string, key *project.EncryptionKey, check project.CheckAPISecretFunc) error
 	// PrepareAPIKeyRotation stores a new pending API key and returns it.
 	// It fails with ErrAPIKeyRevoked or ErrAPISecretRevoked when the presented
 	// key or secret is no longer current (a commit landed after authentication).

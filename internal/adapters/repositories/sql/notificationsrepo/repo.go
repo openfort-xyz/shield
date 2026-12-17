@@ -2,41 +2,39 @@ package notificationsrepo
 
 import (
 	"context"
-
-	"github.com/openfort-xyz/shield/internal/core/domain/notifications"
-
-	"log/slog"
+	"time"
 
 	"github.com/openfort-xyz/shield/internal/adapters/repositories/sql"
+	"github.com/openfort-xyz/shield/internal/core/domain/notifications"
 	"github.com/openfort-xyz/shield/internal/core/ports/repositories"
-	"github.com/openfort-xyz/shield/pkg/logger"
 )
 
-type repository struct {
-	db     *sql.Client
-	logger *slog.Logger
-	parser *parser
+type Notification struct {
+	ID             int       `gorm:"column:id;primaryKey"`
+	ProjectID      string    `gorm:"column:project_id"`
+	ExternalUserID string    `gorm:"column:external_user_id"`
+	NotifType      string    `gorm:"column:notif_type"`
+	Price          float32   `gorm:"column:price"`
+	SentAt         time.Time `gorm:"column:sent_at;autoCreateTime"`
 }
 
-var _ repositories.NotificationsRepository = &repository{}
+func (Notification) TableName() string {
+	return "shld_notifications"
+}
+
+type repository struct {
+	db *sql.Client
+}
 
 func New(db *sql.Client) repositories.NotificationsRepository {
-	return &repository{
-		db:     db,
-		logger: logger.New("notifications_repository"),
-		parser: newParser(),
-	}
+	return &repository{db: db}
 }
 
-func (r *repository) Save(ctx context.Context, notification *notifications.Notification) error {
-	r.logger.InfoContext(ctx, "saving notifications", slog.String("project", notification.ProjectID))
-
-	dbNotif := r.parser.toDatabase(notification)
-	err := r.db.Create(dbNotif).Error
-	if err != nil {
-		r.logger.ErrorContext(ctx, "error saving notification", logger.Error(err))
-		return err
-	}
-
-	return nil
+func (r *repository) Save(ctx context.Context, n *notifications.Notification) error {
+	return r.db.WithContext(ctx).Create(&Notification{
+		ProjectID:      n.ProjectID,
+		ExternalUserID: n.ExternalUserID,
+		NotifType:      n.NotifType,
+		Price:          n.Price,
+	}).Error
 }

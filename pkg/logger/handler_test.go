@@ -106,8 +106,8 @@ func TestContextHandlerAddsRequestAndProjectID(t *testing.T) {
 	recs := records(t, buf)
 	require.Len(t, recs, 1)
 	assert.Equal(t, "share_service", recs[0]["logger"])
-	assert.Equal(t, "project-1", recs[0][ProjectID])
-	assert.Equal(t, "request-1", recs[0][RequestID])
+	assert.Equal(t, "project-1", recs[0]["project_id"])
+	assert.Equal(t, "request-1", recs[0]["request_id"])
 }
 
 func TestParseLevel(t *testing.T) {
