@@ -2,12 +2,10 @@ package encryption
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	domainErrors "github.com/openfort-xyz/shield/internal/core/domain/errors"
@@ -111,11 +109,10 @@ func (e *encryptionFactory) takeSession(ctx context.Context, source factories.Ke
 }
 
 func recoveryChangeBinding(ctx context.Context, shareID, ciphertext string) string {
-	binding := strings.Join([]string{
+	binding := cypher.Fingerprint(
 		contexter.GetProjectID(ctx), contexter.GetProviderID(ctx), contexter.GetUserID(ctx), shareID, ciphertext,
-	}, "\x00")
-	digest := sha256.Sum256([]byte(binding))
-	return hex.EncodeToString(digest[:])
+	)
+	return hex.EncodeToString(binding[:])
 }
 
 func (e *encryptionFactory) GrantRecoveryChange(ctx context.Context, sessionID, shareID, ciphertext string) error {

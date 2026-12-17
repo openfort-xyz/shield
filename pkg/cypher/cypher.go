@@ -4,11 +4,13 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/openfort-xyz/shield/pkg/random"
 )
@@ -86,4 +88,19 @@ func VerifyKeyCheck(key, keyCheck string) bool {
 		return false
 	}
 	return hmac.Equal([]byte(got), []byte(keyCheck))
+}
+
+var processKey = func() []byte {
+	key := make([]byte, sha256.Size)
+	_, _ = rand.Read(key) // never fails: crypto/rand aborts the process instead
+	return key
+}()
+
+// Fingerprint identifies parts within this process. It is keyed with a random
+// per-process key, so a leaked fingerprint cannot be used to guess the secrets
+// behind it. Only the last part may contain NUL bytes.
+func Fingerprint(parts ...string) [sha256.Size]byte {
+	mac := hmac.New(sha256.New, processKey)
+	mac.Write([]byte(strings.Join(parts, "\x00")))
+	return [sha256.Size]byte(mac.Sum(nil))
 }

@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
+
+	"github.com/openfort-xyz/shield/pkg/cypher"
 )
 
 type Project struct {
@@ -46,7 +48,7 @@ func APISecretBytes(apiSecret string) []byte {
 // ponytail: cleared when full; an LRU if one process ever sees more live secrets.
 const maxVerified = 10_000
 
-// verified holds SHA-256 of (stored hash, secret) pairs that passed bcrypt, so
+// verified holds fingerprints of (stored hash, secret) pairs that passed bcrypt, so
 // a secret costs one bcrypt per process, not one per check. A rotated secret
 // has a new stored hash and misses. Failures are never stored.
 var (
@@ -56,7 +58,7 @@ var (
 
 // SecretMatches reports whether apiSecret is the one stored as hash.
 func SecretMatches(hash, apiSecret string) bool {
-	key := sha256.Sum256([]byte(hash + "\x00" + apiSecret))
+	key := cypher.Fingerprint(hash, apiSecret)
 	verifiedMu.Lock()
 	_, ok := verified[key]
 	verifiedMu.Unlock()

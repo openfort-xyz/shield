@@ -85,3 +85,12 @@ func TestKeyCheck(t *testing.T) {
 		t.Errorf("KeyCheck length = %d, want 64 (fits key_check VARCHAR(64))", len(check))
 	}
 }
+
+func TestFingerprint(t *testing.T) {
+	if Fingerprint("a", "bc") != Fingerprint("a", "bc") {
+		t.Fatal("same parts gave different fingerprints")
+	}
+	if Fingerprint("a", "bc") == Fingerprint("ab", "c") {
+		t.Fatal("moving a part boundary kept the fingerprint")
+	}
+}
