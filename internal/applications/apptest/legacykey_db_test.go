@@ -3,16 +3,14 @@ package apptest
 import (
 	"errors"
 	"fmt"
+	domainErrors "github.com/openfort-xyz/shield/internal/core/domain/errors"
 	"maps"
 	"testing"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
-	depsssrec "github.com/openfort-xyz/shield/internal/adapters/encryption/deprecated_sss_reconstruction_strategy"
-	sssrec "github.com/openfort-xyz/shield/internal/adapters/encryption/sss_reconstruction_strategy"
 	"github.com/openfort-xyz/shield/internal/adapters/repositories/sql/dbtest"
-	"github.com/openfort-xyz/shield/internal/applications/projectapp"
 	"github.com/openfort-xyz/shield/internal/applications/shareapp"
 	"github.com/openfort-xyz/shield/internal/core/domain/project"
 	"github.com/openfort-xyz/shield/internal/core/domain/share"
@@ -34,10 +32,10 @@ func seedLegacyProject(t *testing.T, apps Apps, migrated bool) (dbtest.Project, 
 		if key, err = random.GenerateRandomString(32); err != nil {
 			t.Fatalf("generate key: %v", err)
 		}
-		storedPart, projectPart, err = sssrec.NewSSSReconstructionStrategy().Split(key)
+		storedPart, projectPart, err = project.SplitKey(key)
 	} else {
 		storedPart, projectPart = project.StoredPart(randomPart(t)), project.ProjectPart(randomPart(t))
-		key, err = depsssrec.NewSSSReconstructionStrategy().Reconstruct(storedPart, projectPart)
+		key, err = project.ReconstructLegacyKey(storedPart, projectPart)
 	}
 	if err != nil {
 		t.Fatalf("legacy key: %v", err)
@@ -114,9 +112,9 @@ func projectShareData(t *testing.T, apps Apps, p dbtest.Project) map[string]stri
 func assertSharesDecrypt(t *testing.T, apps Apps, p dbtest.Project, projectPart string, want int) {
 	t.Helper()
 	migrated := isMigrated(t, apps, p)
-	reconstruct := depsssrec.NewSSSReconstructionStrategy().Reconstruct
+	reconstruct := project.ReconstructLegacyKey
 	if migrated {
-		reconstruct = sssrec.NewSSSReconstructionStrategy().Reconstruct
+		reconstruct = project.ReconstructKey
 	}
 	key, err := reconstruct(storedPart(t, apps, p), project.ProjectPart(projectPart))
 	if err != nil {
@@ -157,7 +155,7 @@ func TestLegacyKey_WrongPartWrites(t *testing.T) {
 		t.Run(w.name+"/without a key check", func(t *testing.T) {
 			p, _, key := seedLegacyProject(t, apps, true)
 			insertProjectShare(t, apps, p, key, "wallet")
-			otherKey, err := sssrec.NewSSSReconstructionStrategy().Reconstruct(
+			otherKey, err := project.ReconstructKey(
 				storedPart(t, apps, p), project.ProjectPart(otherPart))
 			if err != nil {
 				t.Fatalf("reconstruct: %v", err)
@@ -181,8 +179,8 @@ func TestLegacyKey_WrongPartWrites(t *testing.T) {
 
 			err := w.write(apps, p, otherPart, plainRef)
 
-			if !errors.Is(err, shareapp.ErrInvalidEncryptionPart) &&
-				!errors.Is(err, projectapp.ErrInvalidEncryptionPart) {
+			if !errors.Is(err, domainErrors.ErrInvalidEncryptionPart) &&
+				!errors.Is(err, domainErrors.ErrInvalidEncryptionPart) {
 				t.Errorf("write with another part: err = %v, want invalid encryption part", err)
 			}
 			if after := projectShareData(t, apps, p); !maps.Equal(after, before) {
@@ -397,7 +395,7 @@ func TestLegacyKey_WriteRacingMigrationIsNotPersisted(t *testing.T) {
 			migrateOutOfBand(t, apps, p, part)
 			close(parking.Release)
 
-			if err := <-errc; !errors.Is(err, shareapp.ErrEncryptionPartChanged) && !errors.Is(err, projectapp.ErrEncryptionPartChanged) {
+			if err := <-errc; !errors.Is(err, domainErrors.ErrEncryptionPartChanged) && !errors.Is(err, domainErrors.ErrEncryptionPartChanged) {
 				t.Errorf("write racing a migration: err = %v, want encryption part changed", err)
 			}
 			assertSharesDecrypt(t, apps, p, part, 1)
@@ -441,11 +439,11 @@ func migrateOutOfBand(t *testing.T, apps Apps, p dbtest.Project, projectPart str
 		if err := tx.Raw(`SELECT part FROM shld_encryption_parts WHERE project_id = ? ORDER BY id LIMIT 1 FOR UPDATE`, p.ID).Scan(&stored).Error; err != nil {
 			return err
 		}
-		oldKey, err := depsssrec.NewSSSReconstructionStrategy().Reconstruct(project.StoredPart(stored), project.ProjectPart(projectPart))
+		oldKey, err := project.ReconstructLegacyKey(project.StoredPart(stored), project.ProjectPart(projectPart))
 		if err != nil {
 			return err
 		}
-		newKey, err := sssrec.NewSSSReconstructionStrategy().Reconstruct(project.StoredPart(stored), project.ProjectPart(projectPart))
+		newKey, err := project.ReconstructKey(project.StoredPart(stored), project.ProjectPart(projectPart))
 		if err != nil {
 			return err
 		}

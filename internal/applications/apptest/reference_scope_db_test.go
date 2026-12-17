@@ -3,12 +3,12 @@ package apptest
 import (
 	"context"
 	"errors"
+	domainErrors "github.com/openfort-xyz/shield/internal/core/domain/errors"
 	"sync"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/openfort-xyz/shield/internal/adapters/repositories/sql/dbtest"
-	"github.com/openfort-xyz/shield/internal/applications/shareapp"
 	"github.com/openfort-xyz/shield/internal/core/domain/share"
 	"github.com/openfort-xyz/shield/pkg/contexter"
 )
@@ -58,8 +58,8 @@ func TestGetShareByReference_ScopedToCallersProjectAndIdentity(t *testing.T) {
 				}
 				return
 			}
-			if !errors.Is(err, shareapp.ErrShareNotFound) {
-				t.Errorf("err = %v, want %v", err, shareapp.ErrShareNotFound)
+			if !errors.Is(err, domainErrors.ErrShareNotFound) {
+				t.Errorf("err = %v, want %v", err, domainErrors.ErrShareNotFound)
 			}
 			if got != nil {
 				t.Errorf("returned a share the caller does not own (secret %q)", got.Secret)
@@ -123,7 +123,7 @@ func TestRegisterShare_ReferenceIsUniquePerUser(t *testing.T) {
 		err := apps.Share.RegisterShare(UserContext(p),
 			&share.Share{Secret: "wallet-share", Entropy: share.EntropyNone, Reference: &ref})
 		if i == 1 {
-			if !errors.Is(err, shareapp.ErrShareAlreadyExists) {
+			if !errors.Is(err, domainErrors.ErrShareAlreadyExists) {
 				t.Fatalf("duplicate registration: got %v, want conflict", err)
 			}
 		} else if err != nil {
@@ -162,7 +162,7 @@ func TestRegisterShare_ConcurrentDefaultReferences(t *testing.T) {
 	for err := range results {
 		if err == nil {
 			successes++
-		} else if !errors.Is(err, shareapp.ErrShareAlreadyExists) {
+		} else if !errors.Is(err, domainErrors.ErrShareAlreadyExists) {
 			t.Fatalf("register: %v", err)
 		}
 	}
@@ -257,7 +257,7 @@ func TestExportShare_NormalizesLegacyReferencesAndRejectsAmbiguousOwners(t *test
         (id, data, user_id, reference, entropy, storage_method_id) VALUES (?, 'stranger', ?, 'default', 'none', 0)`,
 		uuid.NewString(), stranger)
 	exported, err := apps.Share.ExportShare(ctx, share.DefaultReference)
-	if exported != nil || !errors.Is(err, shareapp.ErrAmbiguousShareReference) {
+	if exported != nil || !errors.Is(err, domainErrors.ErrAmbiguousShareReference) {
 		t.Fatalf("ambiguous export returned a share: %v", err)
 	}
 	// Ambiguous project exports must not prevent user-scoped recovery.

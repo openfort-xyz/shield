@@ -3,18 +3,16 @@ package sharesvc
 import (
 	"context"
 	"errors"
+	"github.com/openfort-xyz/shield/internal/core/domain/project"
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/openfort-xyz/shield/internal/adapters/encryption"
-	"github.com/openfort-xyz/shield/internal/adapters/repositories/mocks/encryptionpartsmockrepo"
 	"github.com/openfort-xyz/shield/internal/adapters/repositories/mocks/keychainmockrepo"
-	"github.com/openfort-xyz/shield/internal/adapters/repositories/mocks/projectmockrepo"
 	"github.com/openfort-xyz/shield/internal/adapters/repositories/mocks/sharemockrepo"
 	domainErrors "github.com/openfort-xyz/shield/internal/core/domain/errors"
 	"github.com/openfort-xyz/shield/internal/core/domain/keychain"
 	"github.com/openfort-xyz/shield/internal/core/domain/share"
-	"github.com/openfort-xyz/shield/internal/core/ports/services"
+	"github.com/openfort-xyz/shield/pkg/contexter"
 	"github.com/openfort-xyz/shield/pkg/random"
 	"github.com/stretchr/testify/mock"
 )
@@ -22,12 +20,8 @@ import (
 func TestCreateShare(t *testing.T) {
 	mockShareRepo := new(sharemockrepo.MockShareRepository)
 	mockKeychainRepo := new(keychainmockrepo.MockKeychainRepository)
-	mockProjectRepo := new(projectmockrepo.MockProjectRepository)
-	mockEncryptionPartsRepo := new(encryptionpartsmockrepo.MockEncryptionPartsRepository)
 
-	encryptionFactory := encryption.NewEncryptionFactory(mockEncryptionPartsRepo, mockProjectRepo)
-
-	svc := New(mockShareRepo, mockKeychainRepo, encryptionFactory)
+	svc := New(mockShareRepo, mockKeychainRepo)
 
 	ctx := context.Background()
 	testUserID := "test-user"
@@ -68,13 +62,12 @@ func TestCreateShare(t *testing.T) {
 		t.Fatalf("Failed to generate random string: %v", err)
 	}
 
-	reconstructor := encryptionFactory.CreateReconstructionStrategy()
-	storedPart, projectPart, err := reconstructor.Split(key)
+	storedPart, projectPart, err := project.SplitKey(key)
 	if err != nil {
 		t.Fatalf("failed to generate encryption key: %v", err)
 	}
 
-	encryptionKey, err := reconstructor.Reconstruct(storedPart, projectPart)
+	encryptionKey, err := project.ReconstructKey(storedPart, projectPart)
 	if err != nil {
 		t.Fatalf("failed to reconstruct encryption key: %v", err)
 	}
@@ -83,7 +76,7 @@ func TestCreateShare(t *testing.T) {
 	tc := []struct {
 		name    string
 		share   share.Share
-		opts    []services.ShareOption
+		key     string
 		wantErr bool
 		err     error
 		mock    func()
@@ -137,9 +130,7 @@ func TestCreateShare(t *testing.T) {
 				mockKeychainRepo.On("GetByUserID", mock.Anything, testUserID).Return(testKeychain, nil)
 				mockShareRepo.On("Create", mock.Anything, mock.AnythingOfType("*share.Share")).Return(nil)
 			},
-			opts: []services.ShareOption{
-				services.WithEncryptionKey(encryptionKey),
-			},
+			key: encryptionKey,
 		},
 		{
 			name:    "encryption part required",
@@ -162,9 +153,7 @@ func TestCreateShare(t *testing.T) {
 				mockKeychainRepo.On("GetByUserID", mock.Anything, mock.Anything).Return(testKeychain, nil)
 
 			},
-			opts: []services.ShareOption{
-				services.WithEncryptionKey("invalid-key"),
-			},
+			key: "invalid-key",
 		},
 		{
 			name:    "share already exists",
@@ -236,7 +225,10 @@ func TestCreateShare(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.mock()
 			shr := tt.share
-			err := svc.Create(ctx, &shr, tt.opts...)
+			if tt.key != "" {
+				shr.EncryptionGuard = &share.EncryptionGuard{Key: tt.key}
+			}
+			err := svc.Create(ctx, &shr)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("Create() error = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -250,19 +242,11 @@ func TestCreateShare(t *testing.T) {
 func TestFindShare(t *testing.T) {
 	mockShareRepo := new(sharemockrepo.MockShareRepository)
 	mockKeychainRepo := new(keychainmockrepo.MockKeychainRepository)
-	mockProjectRepo := new(projectmockrepo.MockProjectRepository)
-	mockEncryptionPartsRepo := new(encryptionpartsmockrepo.MockEncryptionPartsRepository)
-	encryptionFactory := encryption.NewEncryptionFactory(mockEncryptionPartsRepo, mockProjectRepo)
 
-	svc := New(mockShareRepo, mockKeychainRepo, encryptionFactory)
+	svc := New(mockShareRepo, mockKeychainRepo)
 
-	ctx := context.Background()
-	testUserID := "test-user"
-	testKeychainID := uuid.NewString()
-	testKeychain := &keychain.Keychain{
-		ID:     testKeychainID,
-		UserID: testUserID,
-	}
+	testUserID, testProjectID := "test-user", "test-project"
+	ctx := contexter.WithProjectID(context.Background(), testProjectID)
 	testReference := "test-reference"
 
 	testShare := &share.Share{
@@ -271,75 +255,55 @@ func TestFindShare(t *testing.T) {
 	}
 
 	tc := []struct {
-		name       string
-		userID     string
-		keychainID *string
-		reference  *string
-		wantErr    bool
-		err        error
-		expected   *share.Share
-		mock       func()
+		name      string
+		reference *string
+		wantErr   bool
+		err       error
+		expected  *share.Share
+		mock      func()
 	}{
 		{
-			name:       "find by user ID",
-			userID:     testUserID,
-			keychainID: nil,
-			reference:  nil,
-			wantErr:    false,
-			expected:   testShare,
+			name:     "share from before keychains, whatever its reference",
+			expected: testShare,
 			mock: func() {
 				mockShareRepo.ExpectedCalls = nil
 				mockShareRepo.On("GetByUserID", mock.Anything, testUserID).Return(testShare, nil)
 			},
 		},
 		{
-			name:       "find by keychain ID with default reference",
-			userID:     testUserID,
-			keychainID: &testKeychainID,
-			reference:  nil,
-			wantErr:    false,
-			expected:   testShare,
+			name:     "default share",
+			expected: testShare,
 			mock: func() {
 				mockShareRepo.ExpectedCalls = nil
-				mockShareRepo.On("GetByReferenceAndKeychain", mock.Anything, mock.Anything, mock.Anything).Return(testShare, nil)
+				mockShareRepo.On("GetByUserID", mock.Anything, testUserID).Return(nil, domainErrors.ErrShareNotFound)
+				mockShareRepo.On("GetByReferenceForProjectAndUserID", mock.Anything, share.DefaultReference, testProjectID, testUserID).Return(testShare, nil)
 			},
 		},
 		{
-			name:       "find by keychain ID and custom reference",
-			userID:     testUserID,
-			keychainID: &testKeychainID,
-			reference:  &testReference,
-			wantErr:    false,
-			expected:   testShare,
+			name:      "custom reference",
+			reference: &testReference,
+			expected:  testShare,
 			mock: func() {
 				mockShareRepo.ExpectedCalls = nil
-				mockShareRepo.On("GetByReferenceAndKeychain", mock.Anything, mock.Anything, mock.Anything).Return(testShare, nil)
+				mockShareRepo.On("GetByReferenceForProjectAndUserID", mock.Anything, testReference, testProjectID, testUserID).Return(testShare, nil)
 			},
 		},
 		{
-			name:       "share not found",
-			userID:     testUserID,
-			keychainID: nil,
-			reference:  nil,
-			wantErr:    true,
-			err:        domainErrors.ErrShareNotFound,
+			name:    "share not found",
+			wantErr: true,
+			err:     domainErrors.ErrShareNotFound,
 			mock: func() {
 				mockShareRepo.ExpectedCalls = nil
-				mockKeychainRepo.ExpectedCalls = nil
+				mockShareRepo.On("GetByReferenceForProjectAndUserID", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil, domainErrors.ErrShareNotFound)
 				mockShareRepo.On("GetByUserID", mock.Anything, mock.Anything).Return(nil, domainErrors.ErrShareNotFound)
-				mockShareRepo.On("GetByReferenceAndKeychain", mock.Anything, mock.Anything, mock.Anything).Return(nil, domainErrors.ErrShareNotFound)
-				mockKeychainRepo.On("GetByUserID", mock.Anything, mock.Anything).Return(testKeychain, nil)
 			},
 		},
 		{
-			name:       "repository error",
-			userID:     testUserID,
-			keychainID: nil,
-			reference:  nil,
-			wantErr:    true,
+			name:    "repository error",
+			wantErr: true,
 			mock: func() {
 				mockShareRepo.ExpectedCalls = nil
-				mockShareRepo.On("GetByUserID", mock.Anything, testUserID).Return(nil, errors.New("repository error"))
+				mockShareRepo.On("GetByUserID", mock.Anything, mock.Anything).Return(nil, errors.New("repository error"))
 			},
 		},
 	}
@@ -347,7 +311,7 @@ func TestFindShare(t *testing.T) {
 	for _, tt := range tc {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.mock()
-			result, err := svc.Find(ctx, tt.userID, tt.keychainID, tt.reference)
+			result, err := svc.Find(ctx, testUserID, tt.reference)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("Find() error = %v, wantErr %v", err, tt.wantErr)
 			}

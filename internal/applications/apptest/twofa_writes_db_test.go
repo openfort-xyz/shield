@@ -6,7 +6,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/openfort-xyz/shield/internal/adapters/repositories/sql/dbtest"
-	"github.com/openfort-xyz/shield/internal/applications/projectapp"
 	domainErrors "github.com/openfort-xyz/shield/internal/core/domain/errors"
 	"github.com/openfort-xyz/shield/pkg/contexter"
 
@@ -24,16 +23,16 @@ func TestTwoFactor_ShareWritesUseTheCallersOTPSession(t *testing.T) {
 	bobsSession := apps.OTPSession(t, p, part, bob.ExternalID, "bob@example.com")
 	updated := &share.Share{Secret: "updated", Entropy: share.EntropyProject}
 
-	if _, err := apps.Share.UpdateShare(alice.Context(), updated, share.DefaultReference, shareapp.WithEncryptionPart(part)); !errors.Is(err, shareapp.ErrOTPVerificationRequired) {
-		t.Errorf("update with raw part: err = %v, want %v", err, shareapp.ErrOTPVerificationRequired)
+	if _, err := apps.Share.UpdateShare(alice.Context(), updated, share.DefaultReference, shareapp.WithEncryptionPart(part)); !errors.Is(err, domainErrors.ErrOTPVerificationRequired) {
+		t.Errorf("update with raw part: err = %v, want %v", err, domainErrors.ErrOTPVerificationRequired)
 	}
-	if _, err := apps.Share.UpdateShare(alice.Context(), updated, share.DefaultReference, shareapp.WithEncryptionSession(bobsSession)); !errors.Is(err, shareapp.ErrInvalidEncryptionSession) {
-		t.Errorf("update with bob's session: err = %v, want %v", err, shareapp.ErrInvalidEncryptionSession)
+	if _, err := apps.Share.UpdateShare(alice.Context(), updated, share.DefaultReference, shareapp.WithEncryptionSession(bobsSession)); !errors.Is(err, domainErrors.ErrInvalidEncryptionSession) {
+		t.Errorf("update with bob's session: err = %v, want %v", err, domainErrors.ErrInvalidEncryptionSession)
 	}
 	carol := apps.NewUser(t, p)
 	err := apps.Share.RegisterShare(carol.Context(), &share.Share{Secret: "updated", Entropy: share.EntropyProject}, shareapp.WithEncryptionPart(part))
-	if !errors.Is(err, shareapp.ErrOTPVerificationRequired) {
-		t.Errorf("register with raw part: err = %v, want %v", err, shareapp.ErrOTPVerificationRequired)
+	if !errors.Is(err, domainErrors.ErrOTPVerificationRequired) {
+		t.Errorf("register with raw part: err = %v, want %v", err, domainErrors.ErrOTPVerificationRequired)
 	}
 
 	alicesSession := apps.OTPSession(t, p, part, alice.ExternalID, "alice@example.com")
@@ -63,11 +62,11 @@ func TestTwoFactor_SignupSessionOnlyRegistersShares(t *testing.T) {
 
 	ctx := user.Context()
 	withSession := shareapp.WithEncryptionSession(session)
-	if _, err := apps.Share.GetShare(ctx, withSession); !errors.Is(err, shareapp.ErrOTPVerificationRequired) {
-		t.Fatalf("read with signup session: got %v, want %v", err, shareapp.ErrOTPVerificationRequired)
+	if _, err := apps.Share.GetShare(ctx, withSession); !errors.Is(err, domainErrors.ErrOTPVerificationRequired) {
+		t.Fatalf("read with signup session: got %v, want %v", err, domainErrors.ErrOTPVerificationRequired)
 	}
-	if _, err := apps.Share.UpdateShare(ctx, &share.Share{Secret: "updated", Entropy: share.EntropyProject}, share.DefaultReference, withSession); !errors.Is(err, shareapp.ErrOTPVerificationRequired) {
-		t.Fatalf("update with signup session: got %v, want %v", err, shareapp.ErrOTPVerificationRequired)
+	if _, err := apps.Share.UpdateShare(ctx, &share.Share{Secret: "updated", Entropy: share.EntropyProject}, share.DefaultReference, withSession); !errors.Is(err, domainErrors.ErrOTPVerificationRequired) {
+		t.Fatalf("update with signup session: got %v, want %v", err, domainErrors.ErrOTPVerificationRequired)
 	}
 
 	ref := "new-wallet"
@@ -75,8 +74,8 @@ func TestTwoFactor_SignupSessionOnlyRegistersShares(t *testing.T) {
 		t.Fatalf("register with signup session: %v", err)
 	}
 	ref = "another-wallet"
-	if err := apps.Share.RegisterShare(ctx, &share.Share{Secret: "another-share", Entropy: share.EntropyProject, Reference: &ref}, withSession); !errors.Is(err, shareapp.ErrInvalidEncryptionSession) {
-		t.Fatalf("reuse signup session: got %v, want %v", err, shareapp.ErrInvalidEncryptionSession)
+	if err := apps.Share.RegisterShare(ctx, &share.Share{Secret: "another-share", Entropy: share.EntropyProject, Reference: &ref}, withSession); !errors.Is(err, domainErrors.ErrInvalidEncryptionSession) {
+		t.Fatalf("reuse signup session: got %v, want %v", err, domainErrors.ErrInvalidEncryptionSession)
 	}
 
 	verified := apps.OTPSession(t, p, part, user.ExternalID, "user@example.com")
@@ -107,24 +106,24 @@ func TestTwoFactor_RecoveryChangeRequiresVerifiedReadOfTheSameShare(t *testing.T
 		return &share.Share{Secret: "client-encrypted", Entropy: share.EntropyUser}
 	}
 
-	if _, err := apps.Share.UpdateShare(ctx, newShare(), reference); !errors.Is(err, shareapp.ErrOTPVerificationRequired) {
+	if _, err := apps.Share.UpdateShare(ctx, newShare(), reference); !errors.Is(err, domainErrors.ErrOTPVerificationRequired) {
 		t.Fatalf("changing protected recovery without approval: %v", err)
 	}
 	session := apps.OTPSession(t, p, part, user.ExternalID, "user@example.com")
 	if _, err := apps.Share.GetShareByReference(ctx, reference, shareapp.WithEncryptionSession(session)); err != nil {
 		t.Fatalf("read share with OTP: %v", err)
 	}
-	if _, err := apps.Share.GetShareByReference(ctx, reference, shareapp.WithEncryptionSession(session)); !errors.Is(err, shareapp.ErrInvalidEncryptionSession) {
+	if _, err := apps.Share.GetShareByReference(ctx, reference, shareapp.WithEncryptionSession(session)); !errors.Is(err, domainErrors.ErrInvalidEncryptionSession) {
 		t.Fatalf("read again with consumed session: %v", err)
 	}
 	change := shareapp.WithRecoveryChangeSession(session)
-	if _, err := apps.Share.UpdateShare(ctx, newShare(), otherReference, change); !errors.Is(err, shareapp.ErrInvalidEncryptionSession) {
+	if _, err := apps.Share.UpdateShare(ctx, newShare(), otherReference, change); !errors.Is(err, domainErrors.ErrInvalidEncryptionSession) {
 		t.Fatalf("change a different share with the approval: %v", err)
 	}
 	if _, err := apps.Share.UpdateShare(ctx, newShare(), reference, change); err != nil {
 		t.Fatalf("change recovery after verified read: %v", err)
 	}
-	if _, err := apps.Share.UpdateShare(ctx, newShare(), otherReference, change); !errors.Is(err, shareapp.ErrOTPVerificationRequired) {
+	if _, err := apps.Share.UpdateShare(ctx, newShare(), otherReference, change); !errors.Is(err, domainErrors.ErrOTPVerificationRequired) {
 		t.Fatalf("reuse recovery change approval: %v", err)
 	}
 	previous.ExpectedUpdate = &share.UpdateState{Entropy: previous.Entropy, Secret: previous.Secret}
@@ -150,14 +149,14 @@ func TestTwoFactor_BindsCodesAndSessionsToTheConfiguredProvider(t *testing.T) {
 	projectCtx := ProjectContext(p)
 	email := "user@example.com"
 
-	if err := apps.Project.GenerateOTP(projectCtx, user.ExternalID, false, &email, nil, ""); !errors.Is(err, projectapp.ErrNoProviderSpecified) {
+	if err := apps.Project.GenerateOTP(projectCtx, user.ExternalID, false, &email, nil, ""); !errors.Is(err, domainErrors.ErrNoProviderSpecified) {
 		t.Fatalf("ambiguous provider: %v", err)
 	}
 	if err := apps.Project.GenerateOTP(projectCtx, user.ExternalID, false, &email, nil, "custom"); err != nil {
 		t.Fatalf("request OTP: %v", err)
 	}
 	code := apps.Notifier.Sent(email)[0]
-	if _, err := apps.Project.RegisterEncryptionSession(projectCtx, part, user.ExternalID, &code, "openfort"); !errors.Is(err, projectapp.ErrOTPRequired) {
+	if _, err := apps.Project.RegisterEncryptionSession(projectCtx, part, user.ExternalID, &code, "openfort"); !errors.Is(err, domainErrors.ErrOTPVerificationRequired) {
 		t.Fatalf("code with different provider: %v", err)
 	}
 	session, err := apps.Project.RegisterEncryptionSession(projectCtx, part, user.ExternalID, &code, "custom")
@@ -165,7 +164,7 @@ func TestTwoFactor_BindsCodesAndSessionsToTheConfiguredProvider(t *testing.T) {
 		t.Fatalf("mint verified session: %v", err)
 	}
 	otherProviderCtx := contexter.WithProviderID(user.Context(), otherProvider)
-	if _, err := apps.Share.GetShare(otherProviderCtx, shareapp.WithEncryptionSession(session)); !errors.Is(err, shareapp.ErrInvalidEncryptionSession) {
+	if _, err := apps.Share.GetShare(otherProviderCtx, shareapp.WithEncryptionSession(session)); !errors.Is(err, domainErrors.ErrInvalidEncryptionSession) {
 		t.Fatalf("session with different provider: %v", err)
 	}
 	if _, err := apps.Share.GetShare(user.Context(), shareapp.WithEncryptionSession(session)); err != nil {
@@ -195,11 +194,11 @@ func TestTwoFactor_ShareDeleteRequiresVerifiedSession(t *testing.T) {
 	preregister(first, share.EntropyProject)
 	preregister(second, share.EntropyProject)
 
-	if err := apps.Share.DeleteShare(ctx, &first); !errors.Is(err, shareapp.ErrOTPVerificationRequired) {
+	if err := apps.Share.DeleteShare(ctx, &first); !errors.Is(err, domainErrors.ErrOTPVerificationRequired) {
 		t.Fatalf("delete without session: %v", err)
 	}
 	replacement := &share.Share{Secret: "client-encrypted", Entropy: share.EntropyUser, Reference: &first}
-	if err := apps.Share.RegisterShare(ctx, replacement); !errors.Is(err, shareapp.ErrShareAlreadyExists) {
+	if err := apps.Share.RegisterShare(ctx, replacement); !errors.Is(err, domainErrors.ErrShareAlreadyExists) {
 		t.Fatalf("register over the kept share: %v", err)
 	}
 
@@ -208,13 +207,13 @@ func TestTwoFactor_ShareDeleteRequiresVerifiedSession(t *testing.T) {
 		t.Fatalf("read share with OTP: %v", err)
 	}
 	change := shareapp.WithRecoveryChangeSession(session)
-	if err := apps.Share.DeleteShare(ctx, &second, change); !errors.Is(err, shareapp.ErrInvalidEncryptionSession) {
+	if err := apps.Share.DeleteShare(ctx, &second, change); !errors.Is(err, domainErrors.ErrInvalidEncryptionSession) {
 		t.Fatalf("delete a different share with the approval: %v", err)
 	}
 	if err := apps.Share.DeleteShare(ctx, &first, change); err != nil {
 		t.Fatalf("delete after verified read: %v", err)
 	}
-	if err := apps.Share.DeleteShare(ctx, &second, change); !errors.Is(err, shareapp.ErrOTPVerificationRequired) {
+	if err := apps.Share.DeleteShare(ctx, &second, change); !errors.Is(err, domainErrors.ErrOTPVerificationRequired) {
 		t.Fatalf("reuse delete approval: %v", err)
 	}
 
@@ -231,7 +230,7 @@ func TestTwoFactor_ShareDeleteRequiresVerifiedSession(t *testing.T) {
 		shareapp.WithEncryptionSession(signup)); err != nil {
 		t.Fatalf("register with signup session: %v", err)
 	}
-	if err := apps.Share.DeleteShare(ctx, &second, shareapp.WithRecoveryChangeSession(signup)); !errors.Is(err, shareapp.ErrInvalidEncryptionSession) {
+	if err := apps.Share.DeleteShare(ctx, &second, shareapp.WithRecoveryChangeSession(signup)); !errors.Is(err, domainErrors.ErrInvalidEncryptionSession) {
 		t.Fatalf("delete an older share with the registering session: %v", err)
 	}
 	if err := apps.Share.DeleteShare(ctx, &rolledBack, shareapp.WithRecoveryChangeSession(signup)); err != nil {

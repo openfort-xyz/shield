@@ -176,11 +176,11 @@ func (c *ContextHandler) Enabled(ctx context.Context, level slog.Level) bool {
 func (c *ContextHandler) Handle(ctx context.Context, record slog.Record) error {
 	record.Add(slog.String("logger", c.name))
 	if projID := contexter.GetProjectID(ctx); projID != "" {
-		record.Add(slog.String(ProjectID, projID))
+		record.Add(slog.String("project_id", projID))
 	}
 
 	if reqID := contexter.GetRequestID(ctx); reqID != "" {
-		record.Add(slog.String(RequestID, reqID))
+		record.Add(slog.String("request_id", reqID))
 	}
 
 	return c.baseHandler.Handle(ctx, record)

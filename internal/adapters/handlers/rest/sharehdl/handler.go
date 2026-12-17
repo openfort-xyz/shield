@@ -1,736 +1,252 @@
 package sharehdl
 
 import (
-	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 
+	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 	ua "github.com/mileusna/useragent"
 	"github.com/openfort-xyz/shield/internal/adapters/handlers/rest/api"
 	"github.com/openfort-xyz/shield/internal/applications/shareapp"
-	"github.com/openfort-xyz/shield/pkg/logger"
+	"github.com/openfort-xyz/shield/internal/core/domain/share"
 )
 
+const (
+	EncryptionPartHeader    = "X-Encryption-Part"
+	EncryptionSessionHeader = "X-Encryption-Session"
+	// maxBulkSize caps the keys of one bulk encryption lookup.
+	maxBulkSize = 100
+)
+
+// Handler serves the share routes. Each method is adapted by api.Handle.
 type Handler struct {
-	app       *shareapp.ShareApplication
-	logger    *slog.Logger
-	parser    *parser
-	validator *validator
+	app *shareapp.ShareApplication
 }
 
 func New(app *shareapp.ShareApplication) *Handler {
-	return &Handler{
-		app:       app,
-		logger:    logger.New("share_handler"),
-		parser:    newParser(),
-		validator: newValidator(),
+	return &Handler{app: app}
+}
+
+// headerOptions reads the caller's half of the key for a share read.
+func headerOptions(r *http.Request) []shareapp.Option {
+	return []shareapp.Option{
+		shareapp.WithEncryptionPart(r.Header.Get(EncryptionPartHeader)),
+		shareapp.WithEncryptionSession(r.Header.Get(EncryptionSessionHeader)),
 	}
 }
 
-func getDetailedDeviceName(userAgent ua.UserAgent) string {
-	if len(userAgent.Device) == 0 {
-		if userAgent.Mobile {
-			return "Mobile"
-		}
-		if userAgent.Desktop {
-			return "Desktop"
-		}
-		if userAgent.Tablet {
-			return "Tablet"
-		}
-		return "unknown"
-	}
-	return userAgent.Device
-}
-
-func parseUserAgent(r *http.Request) (*PasskeyEnv, *api.Error) {
-	uaHeaders := r.Header["User-Agent"]
-	if len(uaHeaders) > 1 {
-		return nil, api.ErrBadRequestWithMessage("header User-Agent needs to be defined exactly once")
-	}
-
-	if len(uaHeaders) == 1 {
-		parsedUaHeader := ua.Parse(uaHeaders[0])
-		deviceName := getDetailedDeviceName(parsedUaHeader)
-		ret := PasskeyEnv{
-			Name:      &parsedUaHeader.Name,
-			OS:        &parsedUaHeader.OS,
-			OSVersion: &parsedUaHeader.OSVersion,
-			Device:    &deviceName,
-		}
-		return &ret, nil
-	}
-
-	return nil, nil
-}
-
-// Keychain gets the keychain
-// @Summary Get keychain
-// @Description Get the keychain for the user
-// @Tags Share
-// @Accept json
-// @Produce json
-// @Param X-API-Key header string true "API Key"
-// @Param Authorization header string true "
-// @Param X-Auth-Provider header string true "Auth Provider"
-// @Param reference query string false "Reference"
-// @Success 200 {object} KeychainResponse "Successful response"
-// @Failure 404 "Description: Not Found"
-// @Failure 500 "Description: Internal Server Error"
-// @Router /shares/keychain [get]
-func (h *Handler) Keychain(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	h.logger.InfoContext(ctx, "getting keychain")
-	referenceQuery := r.URL.Query().Get("reference")
-	var reference *string
-	if referenceQuery != "" {
-		reference = &referenceQuery
-	}
-
-	var opts []shareapp.Option
-	encryptionPart := r.Header.Get(EncryptionPartHeader)
-	if encryptionPart != "" {
-		opts = append(opts, shareapp.WithEncryptionPart(encryptionPart))
-	}
-
-	encryptionSession := r.Header.Get(EncryptionSessionHeader)
-	if encryptionSession != "" {
-		opts = append(opts, shareapp.WithEncryptionSession(encryptionSession))
-	}
-
-	keychain, err := h.app.GetKeychainShares(ctx, reference, opts...)
+func (h *Handler) Keychain(r *http.Request) (any, error) {
+	shares, err := h.app.GetKeychainShares(r.Context(), orNil(r.URL.Query().Get("reference")), headerOptions(r)...)
 	if err != nil {
-		api.RespondWithError(w, fromApplicationError(err))
-		return
+		return nil, err
 	}
-
-	var response KeychainResponse
-	for _, share := range keychain {
-		response.Shares = append(response.Shares, h.parser.fromDomain(share))
+	var resp KeychainResponse
+	for _, shr := range shares {
+		resp.Shares = append(resp.Shares, fromDomain(shr))
 	}
-
-	resp, err := json.Marshal(response)
-	if err != nil {
-		api.RespondWithError(w, api.ErrInternal)
-		return
-	}
-
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(resp)
+	return resp, nil
 }
 
-// Get share by its reference
-// @Summary Get share
-// @Description Get the share for the user
-// @Tags Share
-// @Accept json
-// @Produce json
-// @Param X-API-Key header string true "API Key"
-// @Param Authorization header string true "
-// @Param X-Auth-Provider header string true "Auth Provider"
-// @Param reference query string false "Reference"
-// @Success 200 {object} GetShareResponse "Successful response"
-// @Failure 404 "Description: Not Found"
-// @Failure 500 "Description: Internal Server Error"
-// @Router /shares [get]
-func (h *Handler) GetShareByReference(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	h.logger.InfoContext(ctx, "getting share by reference")
-	var reference string
-
-	arg := mux.Vars(r)["reference"]
-	if arg != "" {
-		reference = arg
-	}
-
-	var opts []shareapp.Option
-	encryptionPart := r.Header.Get(EncryptionPartHeader)
-	if encryptionPart != "" {
-		opts = append(opts, shareapp.WithEncryptionPart(encryptionPart))
-	}
-
-	encryptionSession := r.Header.Get(EncryptionSessionHeader)
-	if encryptionSession != "" {
-		opts = append(opts, shareapp.WithEncryptionSession(encryptionSession))
-	}
-
-	share, err := h.app.GetShareByReference(ctx, reference, opts...)
+func (h *Handler) GetShare(r *http.Request) (any, error) {
+	shr, err := h.app.GetShare(r.Context(), headerOptions(r)...)
 	if err != nil {
-		api.RespondWithError(w, fromApplicationError(err))
-		return
+		return nil, err
 	}
-
-	// gosec G117: encrypted share secret is the resource this endpoint returns to the authenticated owner.
-	resp, err := json.Marshal(GetShareResponse(*h.parser.fromDomain(share))) //nolint:gosec
-	if err != nil {
-		api.RespondWithError(w, api.ErrInternal)
-		return
-	}
-
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(resp)
+	return fromDomain(shr), nil
 }
 
-// RegisterShare registers a new share
-// @Summary Register new share
-// @Description Register a new share for the user
-// @Tags Share
-// @Accept json
-// @Produce json
-// @Param X-API-Key header string true "API Key"
-// @Param Authorization header string true "Bearer token"
-// @Param X-Auth-Provider header string true "Auth Provider"
-// @Param X-Openfort-Provider header string false "Openfort Provider"
-// @Param X-Openfort-Token-Type header string false "Openfort Token Type"
-// @Param registerShareRequest body RegisterShareRequest true "Register Share Request"
-// @Success 201 "Description: Share registered successfully"
-// @Failure 400 {object} api.Error "Bad Request"
-// @Failure 404 {object} api.Error "Not Found"
-// @Failure 500 {object} api.Error "Internal Server Error"
-// @Router /shares/register [post]
-func (h *Handler) RegisterShare(w http.ResponseWriter, r *http.Request) {
-	h.registerShare(w, r)
+func (h *Handler) GetShareByReference(r *http.Request) (any, error) {
+	shr, err := h.app.GetShareByReference(r.Context(), mux.Vars(r)["reference"], headerOptions(r)...)
+	if err != nil {
+		return nil, err
+	}
+	return fromDomain(shr), nil
+}
+
+func (h *Handler) RegisterShare(r *http.Request) (any, error) {
+	return h.registerShare(r)
 }
 
 // PreRegisterShare serves the API-secret-authenticated /admin/preregister route.
-func (h *Handler) PreRegisterShare(w http.ResponseWriter, r *http.Request) {
-	h.registerShare(w, r, shareapp.AsPreregistration())
+func (h *Handler) PreRegisterShare(r *http.Request) (any, error) {
+	return h.registerShare(r, shareapp.AsPreregistration())
 }
 
-func (h *Handler) registerShare(w http.ResponseWriter, r *http.Request, extraOpts ...shareapp.Option) {
-	ctx := r.Context()
-	h.logger.InfoContext(ctx, "registering share")
-
-	body, ok := api.ReadBody(w, r)
-	if !ok {
-		return
-	}
-
-	var req RegisterShareRequest
-	err := json.Unmarshal(body, &req)
+func (h *Handler) registerShare(r *http.Request, opts ...shareapp.Option) (any, error) {
+	req, err := decodeShare(r)
 	if err != nil {
-		api.RespondWithError(w, api.ErrBadRequestWithMessage("failed to parse request body"))
-		return
+		return nil, err
 	}
+	opts = append(opts, shareapp.WithEncryptionPart(req.EncryptionPart), shareapp.WithEncryptionSession(req.EncryptionSession))
+	return nil, h.app.RegisterShare(r.Context(), req.toDomain(), opts...)
+}
 
-	if errV := h.validator.validateShare((*Share)(&req)); errV != nil {
-		api.RespondWithError(w, errV)
-		return
+func (h *Handler) UpdateShare(r *http.Request) (any, error) {
+	req, err := decodeShare(r)
+	if err != nil {
+		return nil, err
 	}
+	shr, err := h.app.UpdateShare(r.Context(), req.toDomain(), req.Reference,
+		shareapp.WithEncryptionPart(req.EncryptionPart),
+		shareapp.WithEncryptionSession(req.EncryptionSession),
+		shareapp.WithRecoveryChangeSession(r.Header.Get(EncryptionSessionHeader)))
+	if err != nil {
+		return nil, err
+	}
+	return fromDomain(shr), nil
+}
 
+// DeleteShare deletes the share with the path's reference, or the user's
+// default share.
+func (h *Handler) DeleteShare(r *http.Request) (any, error) {
+	return nil, h.app.DeleteShare(r.Context(), orNil(mux.Vars(r)["reference"]),
+		shareapp.WithRecoveryChangeSession(r.Header.Get(EncryptionSessionHeader)))
+}
+
+// decodeShare reads and validates a share, describing a passkey's device from
+// the User-Agent when the caller does not.
+func decodeShare(r *http.Request) (*Share, error) {
+	req, err := api.Decode[Share](r)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateShare(req); err != nil {
+		return nil, err
+	}
 	if req.PasskeyReference != nil && req.PasskeyReference.PasskeyEnv == nil {
-		sourceEnv, apiErr := parseUserAgent(r)
-		if apiErr != nil {
-			api.RespondWithError(w, apiErr)
-			return
-		}
-		req.PasskeyReference.PasskeyEnv = sourceEnv
+		req.PasskeyReference.PasskeyEnv, err = parseUserAgent(r)
 	}
-
-	share := h.parser.toDomain((*Share)(&req))
-	opts := extraOpts
-	if req.EncryptionPart != "" {
-		opts = append(opts, shareapp.WithEncryptionPart(req.EncryptionPart))
-	}
-	if req.EncryptionSession != "" {
-		opts = append(opts, shareapp.WithEncryptionSession(req.EncryptionSession))
-	}
-	err = h.app.RegisterShare(ctx, share, opts...)
-	if err != nil {
-		api.RespondWithError(w, fromApplicationError(err))
-		return
-	}
-
-	w.WriteHeader(http.StatusCreated)
+	return req, err
 }
 
-// UpdateShare updates a share
-// @Summary Update share
-// @Description Update a share for the user
-// @Tags Share
-// @Accept json
-// @Produce json
-// @Param X-API-Key header string true "API Key"
-// @Param Authorization header string true "Bearer token"
-// @Param X-Auth-Provider header string true "Auth Provider"
-// @Param X-Openfort-Provider header string false "Openfort Provider"
-// @Param X-Openfort-Token-Type header string false "Openfort Token Type"
-// @Param updateShareRequest body UpdateShareRequest true "Update Share Request"
-// @Success 200 {object} UpdateShareResponse "Successful response"
-// @Failure 400 {object} api.Error "Bad Request"
-// @Failure 404 {object} api.Error "Not Found"
-// @Failure 500 {object} api.Error "Internal Server Error"
-// @Router /shares [put]
-func (h *Handler) UpdateShare(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	h.logger.InfoContext(ctx, "updating share")
-
-	body, ok := api.ReadBody(w, r)
-	if !ok {
-		return
+func parseUserAgent(r *http.Request) (*share.PasskeyEnv, error) {
+	headers := r.Header["User-Agent"]
+	if len(headers) > 1 {
+		return nil, api.ErrBadRequestWithMessage("header User-Agent needs to be defined exactly once")
 	}
-
-	var req UpdateShareRequest
-	err := json.Unmarshal(body, &req)
-	if err != nil {
-		api.RespondWithError(w, api.ErrBadRequestWithMessage("failed to parse request body"))
-		return
+	if len(headers) == 0 {
+		return &share.PasskeyEnv{}, nil // stored as unknown
 	}
-
-	if errV := h.validator.validateShare((*Share)(&req)); errV != nil {
-		api.RespondWithError(w, errV)
-		return
-	}
-
-	if req.PasskeyReference != nil && req.PasskeyReference.PasskeyEnv == nil {
-		sourceEnv, apiErr := parseUserAgent(r)
-		if apiErr != nil {
-			api.RespondWithError(w, apiErr)
-			return
-		}
-		req.PasskeyReference.PasskeyEnv = sourceEnv
-	}
-
-	share := h.parser.toDomain((*Share)(&req))
-	var opts []shareapp.Option
-	if req.EncryptionPart != "" {
-		opts = append(opts, shareapp.WithEncryptionPart(req.EncryptionPart))
-	}
-	if req.EncryptionSession != "" {
-		opts = append(opts, shareapp.WithEncryptionSession(req.EncryptionSession))
-	}
-	if session := r.Header.Get(EncryptionSessionHeader); session != "" {
-		opts = append(opts, shareapp.WithRecoveryChangeSession(session))
-	}
-	shr, err := h.app.UpdateShare(ctx, share, req.Reference, opts...)
-	if err != nil {
-		api.RespondWithError(w, fromApplicationError(err))
-		return
-	}
-
-	// gosec G117: encrypted share secret is the resource this endpoint returns to the authenticated owner.
-	resp, err := json.Marshal(UpdateShareResponse(*h.parser.fromDomain(shr))) //nolint:gosec
-	if err != nil {
-		api.RespondWithError(w, api.ErrInternal)
-		return
-	}
-
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(resp)
-}
-
-// DeleteShare deletes a share
-// @Summary Delete share
-// @Description Delete a share for the user
-// @Tags Share
-// @Accept json
-// @Produce json
-// @Param X-API-Key header string true "API Key"
-// @Param Authorization header string true "Bearer token"
-// @Param X-Auth-Provider header string true "Auth Provider"
-// @Param X-Openfort-Provider header string false "Openfort Provider"
-// @Param X-Openfort-Token-Type header string false "Openfort Token Type"
-// @Param X-Encryption-Session header string false "Session of an OTP-verified read of the share (2FA projects)"
-// @Success 204 "Description: Share deleted successfully"
-// @Failure 404 "Description: Not Found"
-// @Failure 428 "Description: OTP verification required"
-// @Failure 500 "Description: Internal Server Error"
-// @Router /shares [delete]
-func (h *Handler) DeleteShare(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	h.logger.InfoContext(ctx, "deleting share")
-
-	var reference *string
-
-	arg := mux.Vars(r)["reference"]
-	if arg != "" {
-		reference = &arg
-	}
-
-	var opts []shareapp.Option
-	if session := r.Header.Get(EncryptionSessionHeader); session != "" {
-		opts = append(opts, shareapp.WithRecoveryChangeSession(session))
-	}
-	err := h.app.DeleteShare(ctx, reference, opts...)
-	if err != nil {
-		api.RespondWithError(w, fromApplicationError(err))
-		return
-	}
-
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// GetShare gets a share
-// @Summary Get share
-// @Description Get a share for the user
-// @Tags Share
-// @Accept json
-// @Produce json
-// @Param X-API-Key header string true "API Key"
-// @Param Authorization header string true "Bearer token"
-// @Param X-Auth-Provider header string true "Auth Provider"
-// @Param X-Openfort-Provider header string false "Openfort Provider"
-// @Param X-Openfort-Token-Type header string false "Openfort Token Type"
-// @Param X-Encryption-Part header string false "Encryption Part"
-// @Success 200 {object} GetShareResponse "Successful response"
-// @Failure 404 "Description: Not Found"
-// @Failure 500 "Description: Internal Server Error"
-// @Router /shares [get]
-func (h *Handler) GetShare(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	h.logger.InfoContext(ctx, "getting share")
-
-	var opts []shareapp.Option
-	encryptionPart := r.Header.Get(EncryptionPartHeader)
-	if encryptionPart != "" {
-		opts = append(opts, shareapp.WithEncryptionPart(encryptionPart))
-	}
-
-	encryptionSession := r.Header.Get(EncryptionSessionHeader)
-	if encryptionSession != "" {
-		opts = append(opts, shareapp.WithEncryptionSession(encryptionSession))
-	}
-
-	shr, err := h.app.GetShare(ctx, opts...)
-	if err != nil {
-		api.RespondWithError(w, fromApplicationError(err))
-		return
-	}
-
-	// gosec G117: encrypted share secret is the resource this endpoint returns to the authenticated owner.
-	resp, err := json.Marshal(GetShareResponse(*h.parser.fromDomain(shr))) //nolint:gosec
-	if err != nil {
-		api.RespondWithError(w, api.ErrInternal)
-		return
-	}
-
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(resp)
-}
-
-// GetShareEncryption gets the encryption of a share
-// @Summary Get share encryption
-// @Description Get the encryption of a share for the user
-// @Tags Share
-// @Accept json
-// @Produce json
-// @Param X-API-Key header string true "API Key"
-// @Param Authorization header string true "Bearer token"
-// @Param X-Auth-Provider header string true "Auth Provider"
-// @Param X-Openfort-Provider header string false "Openfort Provider"
-// @Param X-Openfort-Token-Type header string false "Openfort Token Type"
-// @Success 200 {object} GetShareEncryptionResponse "Successful response"
-// @Failure 404 "Description: Not Found"
-// @Failure 500 "Description: Internal Server Error"
-// @Router /shares/encryption [get]
-func (h *Handler) GetShareEncryption(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	h.logger.InfoContext(ctx, "getting share")
-
-	shareEntropy, encryptionParameters, err := h.app.GetShareEncryption(ctx)
-	if err != nil {
-		api.RespondWithError(w, fromApplicationError(err))
-		return
-	}
-
-	encryptionResponse := GetShareEncryptionResponse{Entropy: h.parser.mapDomainEntropy[shareEntropy]}
-
-	// EntropyUser -> include crypto info (digest, iterations, salt, length)
-	if encryptionResponse.Entropy == EntropyUser {
-		encryptionResponse.Digest = &encryptionParameters.Digest
-		encryptionResponse.Iterations = &encryptionParameters.Iterations
-		encryptionResponse.Length = &encryptionParameters.Length
-		encryptionResponse.Salt = &encryptionParameters.Salt
-	}
-	// Implicit "else-do-nothing", project entropy is self explanatory and NoneEntropy has no config fields
-	// to take into account
-
-	resp, err := json.Marshal(encryptionResponse)
-	if err != nil {
-		api.RespondWithError(w, api.ErrInternal)
-		return
-	}
-
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(resp)
-}
-
-// GetSharesEncryptionForReferences pairs all the given references to their corresponding
-// source of entropy (i.e. none|user|project|passkey)
-// @Summary Get shares entropy sources
-// @Description Get shares entropy sources for given references
-// @Tags Share Entropy
-// @Success 200 {map} Reference -> ShareEncryptionDetails
-// @Failure 400 Bad Request
-// @Failure 500 Internal Server Error
-// @Router /shares/encryption/reference/bulk
-func (h *Handler) GetSharesEncryptionForReferences(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	h.logger.InfoContext(ctx, "getting share storage methods")
-
-	body, ok := api.ReadBody(w, r)
-	if !ok {
-		return
-	}
-
-	var requestedReferences GetSharesEncryptionForReferencesRequest
-	err := json.Unmarshal(body, &requestedReferences)
-	if err != nil {
-		api.RespondWithError(w, api.ErrBadRequestWithMessage("failed to parse request body"))
-		return
-	}
-
-	if len(requestedReferences.References) > MaxBulkSize {
-		api.RespondWithError(w, api.ErrBadRequestWithMessage(fmt.Sprintf("Requests with more than %d elements are not allowed", MaxBulkSize)))
-		return
-	}
-
-	// We're not failing if some of the references are invalid but just opting to return a "not-found" status if a reference
-	// a) doesn't exist
-	// b) it exists but it's tied to a share that doesn't belong to the same project
-	// Also notice that this endpoint DOES return an entry for every requested asset, not only the existing ones
-	// This way, the response will still be exhaustive whilst making sure we're not giving too much extra information
-	// away for free
-	domainEncryptionTypes, err := h.app.GetSharesEncryptionForReferences(ctx, requestedReferences.References)
-
-	if err != nil {
-		// Any error here must be the server's fault (the request is well-formed)
-		api.RespondWithError(w, api.ErrInternal)
-		return
-	}
-
-	var responseBody GetSharesEncryptionForReferencesResponse
-	responseBody.EncryptionTypes = map[string]EncryptionTypeResponse{}
-
-	// We're iterating based on the REQUESTED references
-	// And checking against the obtained encryption types in the backend
-	// As we mentioned before, the domain doesn't know about response/size limit requirements
-	// Those belong to the transport/presentation layer
-	for _, requestedReference := range requestedReferences.References {
-		val, exists := domainEncryptionTypes[requestedReference]
-		if exists {
-			encryptionType := h.parser.mapDomainEntropy[val.Entropy]
-			responseBody.EncryptionTypes[requestedReference] = EncryptionTypeResponse{
-				Status:         EncryptionTypeStatusFound,
-				EncryptionType: &encryptionType,
-				PasskeyID:      val.PasskeyID,
-				PasskeyEnv:     h.parser.toPasskeyEnv(val.PasskeyEnv),
-			}
-		} else {
-			responseBody.EncryptionTypes[requestedReference] = EncryptionTypeResponse{
-				Status: EncryptionTypeStatusNotFound,
-			}
+	agent := ua.Parse(headers[0])
+	if agent.Device == "" {
+		switch {
+		case agent.Mobile:
+			agent.Device = "Mobile"
+		case agent.Desktop:
+			agent.Device = "Desktop"
+		case agent.Tablet:
+			agent.Device = "Tablet"
+		default:
+			agent.Device = "unknown"
 		}
 	}
-
-	// responseBody is univocally correct once we reached this point
-	w.WriteHeader(http.StatusOK)
-	resp, _ := json.Marshal(responseBody)
-	_, _ = w.Write(resp)
+	return &share.PasskeyEnv{Name: &agent.Name, OS: &agent.OS, OSVersion: &agent.OSVersion, Device: &agent.Device}, nil
 }
 
-// GetSharesEncryptionForUsers pairs all the given users to their corresponding
-// source of entropy (i.e. none|user|project|passkey)
-// ⚠️ This endpoint only makes sense if the requested accounts are LEGACY so their share reference is default
-// ⚠️ Otherwise the requester will get an arbitrary share since newly created accounts can hold multiple shares
-// and it's guaranteed that the share-userID mapping will be 1on1
-// @Summary Get shares entropy sources
-// @Description Get shares entropy sources for given (external) user IDs
-// @Tags Share Entropy
-// @Success 200 {map} UserID -> ShareEncryptionDetails
-// @Failure 400 Bad Request
-// @Failure 500 Internal Server Error
-// @Router /shares/encryption/user/bulk
-func (h *Handler) GetSharesEncryptionForUsers(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	h.logger.InfoContext(ctx, "getting share storage methods")
-
-	body, ok := api.ReadBody(w, r)
-	if !ok {
-		return
-	}
-
-	var requestedUsers GetSharesEncryptionForUsersRequest
-	err := json.Unmarshal(body, &requestedUsers)
+// GetShareEncryption returns how the user's share is encrypted, with the key
+// derivation parameters for user entropy.
+func (h *Handler) GetShareEncryption(r *http.Request) (any, error) {
+	entropy, params, err := h.app.GetShareEncryption(r.Context())
 	if err != nil {
-		api.RespondWithError(w, api.ErrBadRequestWithMessage("failed to parse request body"))
-		return
+		return nil, err
 	}
-
-	if len(requestedUsers.UserIDs) > MaxBulkSize {
-		api.RespondWithError(w, api.ErrBadRequestWithMessage(fmt.Sprintf("Requests with more than %d elements are not allowed", MaxBulkSize)))
-		return
+	resp := GetShareEncryptionResponse{Entropy: entropy}
+	if entropy == share.EntropyUser && params != nil {
+		resp.Salt, resp.Iterations, resp.Length, resp.Digest = &params.Salt, &params.Iterations, &params.Length, &params.Digest
 	}
-
-	// We're not failing if some of the users are invalid but just opting to return a "not-found" status if a user
-	// a) doesn't exist
-	// b) it exists but it's tied to a share that doesn't belong to the same project
-	// Also notice that this endpoint DOES return an entry for every requested asset, not only the existing ones
-	// This way, the response will still be exhaustive whilst making sure we're not giving too much extra information
-	// away for free
-	domainEncryptionTypes, err := h.app.GetSharesEncryptionForUsers(ctx, requestedUsers.UserIDs, requestedUsers.Reference)
-
-	if err != nil {
-		// Any error here must be the server's fault (the request is well-formed)
-		api.RespondWithError(w, api.ErrInternal)
-		return
-	}
-
-	var responseBody GetSharesEncryptionForUsersResponse
-	responseBody.EncryptionTypes = map[string]EncryptionTypeResponse{}
-
-	// We're iterating based on the REQUESTED users
-	// And checking against the obtained encryption types in the backend
-	// As we mentioned before, the domain doesn't know about response/size limit requirements
-	// Those belong to the transport/presentation layer
-	for _, requestedUser := range requestedUsers.UserIDs {
-		val, exists := domainEncryptionTypes[requestedUser]
-		if exists {
-			encryptionType := h.parser.mapDomainEntropy[val.Entropy]
-			responseBody.EncryptionTypes[requestedUser] = EncryptionTypeResponse{
-				Status:         EncryptionTypeStatusFound,
-				EncryptionType: &encryptionType,
-				PasskeyID:      val.PasskeyID,
-				PasskeyEnv:     h.parser.toPasskeyEnv(val.PasskeyEnv),
-			}
-		} else {
-			responseBody.EncryptionTypes[requestedUser] = EncryptionTypeResponse{
-				Status: EncryptionTypeStatusNotFound,
-			}
-		}
-	}
-
-	// responseBody is univocally correct once we reached this point
-	w.WriteHeader(http.StatusOK)
-	resp, _ := json.Marshal(responseBody)
-	_, _ = w.Write(resp)
+	return resp, nil
 }
 
-// ExportShare exports a share as-is from the database
-// @Summary Export share
-// @Description Export a share by reference without decryption
-// @Tags Share Migration
-// @Produce json
-// @Param X-API-Key header string true "API Key"
-// @Param X-API-Secret header string true "API Secret"
-// @Param reference path string true "Share Reference"
-// @Success 200 {object} ExportShareResponse "Successful response"
-// @Failure 409 "Description: Reference belongs to multiple users"
-// @Failure 404 "Description: Not Found"
-// @Failure 500 "Description: Internal Server Error"
-// @Router /shares/migration/export/{reference} [get]
-func (h *Handler) ExportShare(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	h.logger.InfoContext(ctx, "exporting share")
-
-	reference := mux.Vars(r)["reference"]
-	if reference == "" {
-		api.RespondWithError(w, api.ErrBadRequestWithMessage("missing reference"))
-		return
-	}
-
-	shr, err := h.app.ExportShare(ctx, reference)
+// GetSharesEncryptionForReferences maps each requested reference to how its
+// share in the project is encrypted.
+func (h *Handler) GetSharesEncryptionForReferences(r *http.Request) (any, error) {
+	req, err := api.Decode[GetSharesEncryptionForReferencesRequest](r)
 	if err != nil {
-		api.RespondWithError(w, fromApplicationError(err))
-		return
+		return nil, err
 	}
-
-	// gosec G117: encrypted share secret is exported by design on this migration endpoint.
-	resp, err := json.Marshal(h.parser.fromDomainExport(shr)) //nolint:gosec
+	if err := checkBulkSize(req.References); err != nil {
+		return nil, err
+	}
+	found, err := h.app.GetSharesEncryptionForReferences(r.Context(), req.References)
 	if err != nil {
-		api.RespondWithError(w, api.ErrInternal)
-		return
+		return nil, err
 	}
-
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(resp)
+	return toEncryptionTypes(req.References, found), nil
 }
 
-// ImportShare imports a share directly into the database
-// @Summary Import share
-// @Description Import a previously exported share
-// @Tags Share Migration
-// @Accept json
-// @Param X-API-Key header string true "API Key"
-// @Param X-API-Secret header string true "API Secret"
-// @Param importShareRequest body ImportShareRequest true "Import Share Request"
-// @Success 201 "Description: Share imported successfully"
-// @Failure 400 {object} api.Error "Bad Request"
-// @Failure 409 {object} api.Error "Conflict"
-// @Failure 500 {object} api.Error "Internal Server Error"
-// @Router /shares/migration/import [post]
-func (h *Handler) ImportShare(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	h.logger.InfoContext(ctx, "importing share")
-
-	body, ok := api.ReadBody(w, r)
-	if !ok {
-		return
-	}
-
-	var req ImportShareRequest
-	err := json.Unmarshal(body, &req)
+// GetSharesEncryptionForUsers maps each requested external user ID to how the
+// user's oldest share (with the given reference, if any) is encrypted.
+func (h *Handler) GetSharesEncryptionForUsers(r *http.Request) (any, error) {
+	req, err := api.Decode[GetSharesEncryptionForUsersRequest](r)
 	if err != nil {
-		api.RespondWithError(w, api.ErrBadRequestWithMessage("failed to parse request body"))
-		return
+		return nil, err
 	}
-
-	if req.Secret == "" {
-		api.RespondWithError(w, api.ErrBadRequestWithMessage("secret is required"))
-		return
+	if err := checkBulkSize(req.UserIDs); err != nil {
+		return nil, err
 	}
-
-	if req.Entropy == EntropyUser {
-		if err := validateUserEntropyParams(req.Salt, req.Iterations, req.Length, req.Digest); err != nil {
-			api.RespondWithError(w, err)
-			return
-		}
-	}
-
-	shr := h.parser.toImportDomain(&req)
-	err = h.app.ImportShare(ctx, shr)
+	found, err := h.app.GetSharesEncryptionForUsers(r.Context(), req.UserIDs, req.Reference)
 	if err != nil {
-		api.RespondWithError(w, fromApplicationError(err))
-		return
+		return nil, err
 	}
-
-	w.WriteHeader(http.StatusCreated)
+	return toEncryptionTypes(req.UserIDs, found), nil
 }
 
-// GetShareStorageMethods list the available share storage methods
-// @Summary Get share storage methods
-// @Description Get the available share storage methods
-// @Tags Share
-// @Produce json
-// @Success 200 {array} ShareStorageMethod "Successful response"
-// @Failure 500 "Description: Internal Server Error"
-// @Router /shares/storage-methods [get]
-func (h *Handler) GetShareStorageMethods(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	h.logger.InfoContext(ctx, "getting share storage methods")
+func checkBulkSize(keys []string) error {
+	if len(keys) > maxBulkSize {
+		return api.ErrBadRequestWithMessage(fmt.Sprintf("Requests with more than %d elements are not allowed", maxBulkSize))
+	}
+	return nil
+}
 
-	storageMethods, err := h.app.GetShareStorageMethods(ctx)
+// ExportShare returns a share as stored, without decryption.
+func (h *Handler) ExportShare(r *http.Request) (any, error) {
+	shr, err := h.app.ExportShare(r.Context(), mux.Vars(r)["reference"])
 	if err != nil {
-		api.RespondWithError(w, fromApplicationError(err))
-		return
+		return nil, err
 	}
-
-	var shareStorageMethodJsons []*ShareStorageMethod
-	for _, method := range storageMethods {
-		shareStorageMethodJsons = append(shareStorageMethodJsons, h.parser.fromDomainShareStorageMethod(method))
+	resp := ExportShareResponse{
+		migratedShare: migratedShare{
+			Secret:               shr.Secret,
+			Entropy:              shr.Entropy,
+			Reference:            orEmpty(shr.Reference),
+			ShareStorageMethodID: shr.ShareStorageMethodID,
+		},
+		PasskeyReference: shr.PasskeyReference,
 	}
-
-	response := GetShareStorageMethodsResponse{
-		Methods: shareStorageMethodJsons,
+	if shr.EncryptionParameters != nil {
+		resp.EncryptionParameters = *shr.EncryptionParameters
 	}
+	return resp, nil
+}
 
-	resp, err := json.Marshal(response)
+// ImportShare stores a previously exported share.
+func (h *Handler) ImportShare(r *http.Request) (any, error) {
+	req, err := api.Decode[ImportShareRequest](r)
 	if err != nil {
-		api.RespondWithError(w, api.ErrInternal)
-		return
+		return nil, err
 	}
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(resp)
+	if err := validateImport(req); err != nil {
+		return nil, err
+	}
+	shr := &share.Share{
+		UserID:               req.UserID,
+		Secret:               req.Secret,
+		Entropy:              req.Entropy,
+		ShareStorageMethodID: req.ShareStorageMethodID,
+		Reference:            orNil(req.Reference),
+		EncryptionParameters: req.OrNil(),
+	}
+	if req.Entropy == share.EntropyPasskey && req.PasskeyReference != nil {
+		shr.PasskeyReference = &share.PasskeyReference{PasskeyID: uuid.NewString(), PasskeyEnv: req.PasskeyReference}
+	}
+	return nil, h.app.ImportShare(r.Context(), shr)
+}
+
+func (h *Handler) GetShareStorageMethods(r *http.Request) (any, error) {
+	methods, err := h.app.GetShareStorageMethods(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	return GetShareStorageMethodsResponse{Methods: methods}, nil
 }

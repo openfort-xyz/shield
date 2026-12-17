@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openfort-xyz/shield/pkg/cypher"
 	"testing"
 
 	"github.com/google/uuid"
@@ -35,15 +36,14 @@ func TestShareApplication_GetShare(t *testing.T) {
 	encryptionPartsRepo := new(encryptionpartsmockrepo.MockEncryptionPartsRepository)
 	encryptionFactory := encryption.NewEncryptionFactory(encryptionPartsRepo, projectRepo)
 	keychainRepo := new(keychainmockrepo.MockKeychainRepository)
-	shareSvc := sharesvc.New(shareRepo, keychainRepo, encryptionFactory)
-	app := New(shareSvc, shareRepo, projectRepo, userRepo, keychainRepo, encryptionFactory)
+	shareSvc := sharesvc.New(shareRepo, keychainRepo)
+	app := New(shareSvc, shareRepo, projectRepo, userRepo, encryptionFactory)
 	key, err := random.GenerateRandomString(32)
 	if err != nil {
 		t.Fatalf("%s", key)
 	}
 
-	reconstructor := encryptionFactory.CreateReconstructionStrategy()
-	storedPart, projectPart, err := reconstructor.Split(key)
+	storedPart, projectPart, err := project.SplitKey(key)
 	if err != nil {
 		t.Fatalf("failed to generate encryption key: %v", err)
 	}
@@ -52,7 +52,7 @@ func TestShareApplication_GetShare(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%s", otherKey)
 	}
-	_, otherProjectPart, err := reconstructor.Split(otherKey)
+	_, otherProjectPart, err := project.SplitKey(otherKey)
 	if err != nil {
 		t.Fatalf("failed to generate other encryption key: %v", err)
 	}
@@ -81,8 +81,7 @@ func TestShareApplication_GetShare(t *testing.T) {
 		t.Fatalf("failed to marshal project part: %v", err)
 	}
 
-	cypher := encryptionFactory.CreateEncryptionStrategy(key)
-	encryptedSecret, err := cypher.Encrypt("secret")
+	encryptedSecret, err := cypher.Encrypt("secret", key)
 	if err != nil {
 		t.Fatalf("failed to cypher secret: %v", err)
 	}
@@ -161,7 +160,7 @@ func TestShareApplication_GetShare(t *testing.T) {
 		{
 			// this case is successful because OTP is required only for encrypted sessions
 			name:    "raw part rejected in OTP required project",
-			wantErr: ErrOTPVerificationRequired,
+			wantErr: domainErrors.ErrOTPVerificationRequired,
 			want:    nil,
 			project: projectWithRequiredOTP,
 			mock: func() {
@@ -221,7 +220,7 @@ func TestShareApplication_GetShare(t *testing.T) {
 		},
 		{
 			name:    "project requires OTP failed",
-			wantErr: ErrOTPVerificationRequired,
+			wantErr: domainErrors.ErrOTPVerificationRequired,
 			want:    nil,
 			project: projectWithRequiredOTP,
 			mock: func() {
@@ -242,7 +241,7 @@ func TestShareApplication_GetShare(t *testing.T) {
 		},
 		{
 			name:    "encryption part required",
-			wantErr: ErrEncryptionPartRequired,
+			wantErr: domainErrors.ErrEncryptionPartRequired,
 			project: projectWithoutRequiredOTP,
 			mock: func() {
 				tmpEncryptedShare := *encryptedShare
@@ -253,7 +252,7 @@ func TestShareApplication_GetShare(t *testing.T) {
 		},
 		{
 			name:    "encryption not configured",
-			wantErr: ErrEncryptionNotConfigured,
+			wantErr: domainErrors.ErrEncryptionPartNotFound,
 			project: projectWithoutRequiredOTP,
 			mock: func() {
 				tmpEncryptedShare := *encryptedShare
@@ -270,7 +269,7 @@ func TestShareApplication_GetShare(t *testing.T) {
 		},
 		{
 			name:    "invalid encryption part",
-			wantErr: ErrInvalidEncryptionPart,
+			wantErr: domainErrors.ErrInvalidEncryptionPart,
 			project: projectWithoutRequiredOTP,
 			mock: func() {
 				tmpEncryptedShare := *encryptedShare
@@ -286,7 +285,7 @@ func TestShareApplication_GetShare(t *testing.T) {
 		},
 		{
 			name:    "well-formed encryption part from another key",
-			wantErr: ErrInvalidEncryptionPart,
+			wantErr: domainErrors.ErrInvalidEncryptionPart,
 			project: projectWithoutRequiredOTP,
 			mock: func() {
 				tmpEncryptedShare := *encryptedShare
@@ -302,7 +301,7 @@ func TestShareApplication_GetShare(t *testing.T) {
 		},
 		{
 			name:    "decryption error",
-			wantErr: ErrInternal,
+			wantErr: domainErrors.ErrInternal,
 			project: projectWithoutRequiredOTP,
 			mock: func() {
 				shareRepo.ExpectedCalls = nil
@@ -317,10 +316,11 @@ func TestShareApplication_GetShare(t *testing.T) {
 		},
 		{
 			name:    "share not found",
-			wantErr: ErrShareNotFound,
+			wantErr: domainErrors.ErrShareNotFound,
 			mock: func() {
 				shareRepo.ExpectedCalls = nil
 				projectRepo.ExpectedCalls = nil
+				shareRepo.On("GetByReferenceForProjectAndUserID", mock.Anything, share.DefaultReference, "project_id", "user_id").Return(nil, domainErrors.ErrShareNotFound)
 				shareRepo.On("GetByUserID", mock.Anything, "user_id").Return(nil, domainErrors.ErrShareNotFound)
 				shareRepo.On("GetByReferenceAndKeychain", mock.Anything, mock.Anything, mock.Anything).Return(nil, domainErrors.ErrShareNotFound)
 				keychainRepo.On("GetByUserID", mock.Anything, mock.Anything).Return(testKeychain, nil)
@@ -328,7 +328,7 @@ func TestShareApplication_GetShare(t *testing.T) {
 		},
 		{
 			name:    "get share repository error",
-			wantErr: ErrInternal,
+			wantErr: domainErrors.ErrInternal,
 			mock: func() {
 				shareRepo.ExpectedCalls = nil
 				projectRepo.ExpectedCalls = nil
@@ -337,7 +337,7 @@ func TestShareApplication_GetShare(t *testing.T) {
 		},
 		{
 			name:    "get encryption part repository error",
-			wantErr: ErrInternal,
+			wantErr: domainErrors.ErrInternal,
 			project: projectWithoutRequiredOTP,
 			mock: func() {
 				tmpEncryptedShare := *encryptedShare
@@ -353,7 +353,7 @@ func TestShareApplication_GetShare(t *testing.T) {
 		},
 		{
 			name:    "encryption part not found",
-			wantErr: ErrEncryptionNotConfigured,
+			wantErr: domainErrors.ErrEncryptionPartNotFound,
 			project: projectWithoutRequiredOTP,
 			mock: func() {
 				tmpEncryptedShare := *encryptedShare
@@ -377,7 +377,7 @@ func TestShareApplication_GetShare(t *testing.T) {
 			}
 			ass := assert.New(t)
 			s, err := app.GetShare(ctx, tt.opts...)
-			ass.ErrorIs(err, tt.wantErr)
+			ass.Equal(tt.wantErr, domainErrors.Public(err))
 			ass.Equal(tt.want, s)
 		})
 	}
@@ -394,15 +394,14 @@ func TestShareApplication_GetShareByReference(t *testing.T) {
 	encryptionPartsRepo := new(encryptionpartsmockrepo.MockEncryptionPartsRepository)
 	encryptionFactory := encryption.NewEncryptionFactory(encryptionPartsRepo, projectRepo)
 	keychainRepo := new(keychainmockrepo.MockKeychainRepository)
-	shareSvc := sharesvc.New(shareRepo, keychainRepo, encryptionFactory)
-	app := New(shareSvc, shareRepo, projectRepo, userRepo, keychainRepo, encryptionFactory)
+	shareSvc := sharesvc.New(shareRepo, keychainRepo)
+	app := New(shareSvc, shareRepo, projectRepo, userRepo, encryptionFactory)
 	key, err := random.GenerateRandomString(32)
 	if err != nil {
 		t.Fatalf("%s", key)
 	}
 
-	reconstructor := encryptionFactory.CreateReconstructionStrategy()
-	storedPart, projectPart, err := reconstructor.Split(key)
+	storedPart, projectPart, err := project.SplitKey(key)
 	if err != nil {
 		t.Fatalf("failed to generate encryption key: %v", err)
 	}
@@ -411,7 +410,7 @@ func TestShareApplication_GetShareByReference(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%s", otherKey)
 	}
-	_, otherProjectPart, err := reconstructor.Split(otherKey)
+	_, otherProjectPart, err := project.SplitKey(otherKey)
 	if err != nil {
 		t.Fatalf("failed to generate other encryption key: %v", err)
 	}
@@ -440,8 +439,7 @@ func TestShareApplication_GetShareByReference(t *testing.T) {
 		t.Fatalf("failed to marshal project part: %v", err)
 	}
 
-	cypher := encryptionFactory.CreateEncryptionStrategy(key)
-	encryptedSecret, err := cypher.Encrypt("secret")
+	encryptedSecret, err := cypher.Encrypt("secret", key)
 	if err != nil {
 		t.Fatalf("failed to cypher secret: %v", err)
 	}
@@ -519,7 +517,7 @@ func TestShareApplication_GetShareByReference(t *testing.T) {
 		},
 		{
 			name:    "raw part rejected with OTP required",
-			wantErr: ErrOTPVerificationRequired,
+			wantErr: domainErrors.ErrOTPVerificationRequired,
 			want:    nil,
 			project: projectWithRequiredOTP,
 			mock: func() {
@@ -579,7 +577,7 @@ func TestShareApplication_GetShareByReference(t *testing.T) {
 		},
 		{
 			name:    "encrypted failed with session OTP required",
-			wantErr: ErrOTPVerificationRequired,
+			wantErr: domainErrors.ErrOTPVerificationRequired,
 			want:    nil,
 			project: projectWithRequiredOTP,
 			mock: func() {
@@ -600,7 +598,7 @@ func TestShareApplication_GetShareByReference(t *testing.T) {
 		},
 		{
 			name:    "encryption part required",
-			wantErr: ErrEncryptionPartRequired,
+			wantErr: domainErrors.ErrEncryptionPartRequired,
 			project: projectWithoutRequiredOTP,
 			mock: func() {
 				tmpEncryptedShare := *encryptedShare
@@ -611,7 +609,7 @@ func TestShareApplication_GetShareByReference(t *testing.T) {
 		},
 		{
 			name:    "encryption not configured",
-			wantErr: ErrEncryptionNotConfigured,
+			wantErr: domainErrors.ErrEncryptionPartNotFound,
 			project: projectWithoutRequiredOTP,
 			mock: func() {
 				tmpEncryptedShare := *encryptedShare
@@ -628,7 +626,7 @@ func TestShareApplication_GetShareByReference(t *testing.T) {
 		},
 		{
 			name:    "invalid encryption part",
-			wantErr: ErrInvalidEncryptionPart,
+			wantErr: domainErrors.ErrInvalidEncryptionPart,
 			project: projectWithoutRequiredOTP,
 			mock: func() {
 				tmpEncryptedShare := *encryptedShare
@@ -644,7 +642,7 @@ func TestShareApplication_GetShareByReference(t *testing.T) {
 		},
 		{
 			name:    "well-formed encryption part from another key",
-			wantErr: ErrInvalidEncryptionPart,
+			wantErr: domainErrors.ErrInvalidEncryptionPart,
 			project: projectWithoutRequiredOTP,
 			mock: func() {
 				tmpEncryptedShare := *encryptedShare
@@ -660,7 +658,7 @@ func TestShareApplication_GetShareByReference(t *testing.T) {
 		},
 		{
 			name:    "decryption error",
-			wantErr: ErrInternal,
+			wantErr: domainErrors.ErrInternal,
 			project: projectWithoutRequiredOTP,
 			mock: func() {
 				shareRepo.ExpectedCalls = nil
@@ -675,7 +673,7 @@ func TestShareApplication_GetShareByReference(t *testing.T) {
 		},
 		{
 			name:    "share not found",
-			wantErr: ErrShareNotFound,
+			wantErr: domainErrors.ErrShareNotFound,
 			mock: func() {
 				shareRepo.ExpectedCalls = nil
 				projectRepo.ExpectedCalls = nil
@@ -685,7 +683,7 @@ func TestShareApplication_GetShareByReference(t *testing.T) {
 		},
 		{
 			name:    "get share repository error",
-			wantErr: ErrInternal,
+			wantErr: domainErrors.ErrInternal,
 			mock: func() {
 				shareRepo.ExpectedCalls = nil
 				projectRepo.ExpectedCalls = nil
@@ -694,7 +692,7 @@ func TestShareApplication_GetShareByReference(t *testing.T) {
 		},
 		{
 			name:    "get encryption part repository error",
-			wantErr: ErrInternal,
+			wantErr: domainErrors.ErrInternal,
 			project: projectWithoutRequiredOTP,
 			mock: func() {
 				tmpEncryptedShare := *encryptedShare
@@ -710,7 +708,7 @@ func TestShareApplication_GetShareByReference(t *testing.T) {
 		},
 		{
 			name:    "encryption part not found",
-			wantErr: ErrEncryptionNotConfigured,
+			wantErr: domainErrors.ErrEncryptionPartNotFound,
 			project: projectWithoutRequiredOTP,
 			mock: func() {
 				tmpEncryptedShare := *encryptedShare
@@ -734,7 +732,7 @@ func TestShareApplication_GetShareByReference(t *testing.T) {
 			}
 			ass := assert.New(t)
 			s, err := app.GetShareByReference(ctx, reference, tt.opts...)
-			ass.ErrorIs(err, tt.wantErr)
+			ass.Equal(tt.wantErr, domainErrors.Public(err))
 			ass.Equal(tt.want, s)
 		})
 	}
@@ -750,8 +748,8 @@ func TestShareApplication_GetShareEncryption(t *testing.T) {
 	encryptionPartsRepo := new(encryptionpartsmockrepo.MockEncryptionPartsRepository)
 	encryptionFactory := encryption.NewEncryptionFactory(encryptionPartsRepo, projectRepo)
 	keychainRepo := new(keychainmockrepo.MockKeychainRepository)
-	shareSvc := sharesvc.New(shareRepo, keychainRepo, encryptionFactory)
-	app := New(shareSvc, shareRepo, projectRepo, userRepo, keychainRepo, encryptionFactory)
+	shareSvc := sharesvc.New(shareRepo, keychainRepo)
+	app := New(shareSvc, shareRepo, projectRepo, userRepo, encryptionFactory)
 
 	key, err := random.GenerateRandomString(32)
 	if err != nil {
@@ -827,7 +825,7 @@ func TestShareApplication_GetShareEncryption(t *testing.T) {
 			tt.mock()
 			ass := assert.New(t)
 			ent, det, err := app.GetShareEncryption(ctx)
-			ass.ErrorIs(tt.wantErr, err)
+			ass.Equal(tt.wantErr, domainErrors.Public(err))
 			ass.Equal(tt.wantEntropy, ent)
 			ass.Equal(tt.wantDetails, det)
 		})
@@ -845,20 +843,19 @@ func TestShareApplication_RegisterShare(t *testing.T) {
 	encryptionPartsRepo := new(encryptionpartsmockrepo.MockEncryptionPartsRepository)
 	encryptionFactory := encryption.NewEncryptionFactory(encryptionPartsRepo, projectRepo)
 	keychainRepo := new(keychainmockrepo.MockKeychainRepository)
-	shareSvc := sharesvc.New(shareRepo, keychainRepo, encryptionFactory)
-	app := New(shareSvc, shareRepo, projectRepo, userRepo, keychainRepo, encryptionFactory)
+	shareSvc := sharesvc.New(shareRepo, keychainRepo)
+	app := New(shareSvc, shareRepo, projectRepo, userRepo, encryptionFactory)
 	key, err := random.GenerateRandomString(32)
 	if err != nil {
 		t.Fatalf("%s", key)
 	}
 
-	storedPart, projectPart, err := encryptionFactory.CreateReconstructionStrategy().Split(key)
+	storedPart, projectPart, err := project.SplitKey(key)
 	if err != nil {
 		t.Fatalf("failed to generate encryption key: %v", err)
 	}
 
-	cypher := encryptionFactory.CreateEncryptionStrategy(key)
-	encryptedSecret, err := cypher.Encrypt("secret")
+	encryptedSecret, err := cypher.Encrypt("secret", key)
 	if err != nil {
 		t.Fatalf("failed to cypher secret: %v", err)
 	}
@@ -926,7 +923,7 @@ func TestShareApplication_RegisterShare(t *testing.T) {
 	}{
 		{
 			name:    "2FA: raw part rejected",
-			wantErr: ErrOTPVerificationRequired,
+			wantErr: domainErrors.ErrOTPVerificationRequired,
 			share:   &share.Share{Secret: "secret", Entropy: share.EntropyProject},
 			project: projectWith2FA,
 			mock:    func() { mockCreate("") },
@@ -934,7 +931,7 @@ func TestShareApplication_RegisterShare(t *testing.T) {
 		},
 		{
 			name:    "2FA: session without OTP rejected",
-			wantErr: ErrOTPVerificationRequired,
+			wantErr: domainErrors.ErrOTPVerificationRequired,
 			share:   &share.Share{Secret: "secret", Entropy: share.EntropyProject},
 			project: projectWith2FA,
 			mock:    func() { mockCreate(sessionFor("ext_user", false, false)) },
@@ -942,7 +939,7 @@ func TestShareApplication_RegisterShare(t *testing.T) {
 		},
 		{
 			name:    "2FA: another user's OTP session rejected",
-			wantErr: ErrInvalidEncryptionSession,
+			wantErr: domainErrors.ErrInvalidEncryptionSession,
 			share:   &share.Share{Secret: "secret", Entropy: share.EntropyProject},
 			project: projectWith2FA,
 			mock:    func() { mockCreate(sessionFor("someone_else", true, false)) },
@@ -965,7 +962,7 @@ func TestShareApplication_RegisterShare(t *testing.T) {
 		},
 		{
 			name:    "2FA: another user's signup session rejected",
-			wantErr: ErrInvalidEncryptionSession,
+			wantErr: domainErrors.ErrInvalidEncryptionSession,
 			share:   &share.Share{Secret: "secret", Entropy: share.EntropyProject},
 			project: projectWith2FA,
 			mock:    func() { mockCreate(sessionFor("someone_else", false, true)) },
@@ -1023,7 +1020,7 @@ func TestShareApplication_RegisterShare(t *testing.T) {
 		},
 		{
 			name:    "encryption part required",
-			wantErr: ErrEncryptionPartRequired,
+			wantErr: domainErrors.ErrEncryptionPartRequired,
 			share:   encryptedShare,
 			mock: func() {
 				shareRepo.ExpectedCalls = nil
@@ -1032,7 +1029,7 @@ func TestShareApplication_RegisterShare(t *testing.T) {
 		},
 		{
 			name:    "encryption not configured",
-			wantErr: ErrEncryptionNotConfigured,
+			wantErr: domainErrors.ErrEncryptionPartNotFound,
 			share:   encryptedShare,
 			mock: func() {
 				shareRepo.ExpectedCalls = nil
@@ -1047,7 +1044,7 @@ func TestShareApplication_RegisterShare(t *testing.T) {
 		},
 		{
 			name:    "invalid encryption part",
-			wantErr: ErrInvalidEncryptionPart,
+			wantErr: domainErrors.ErrInvalidEncryptionPart,
 			share:   encryptedShare,
 			mock: func() {
 				shareRepo.ExpectedCalls = nil
@@ -1062,7 +1059,7 @@ func TestShareApplication_RegisterShare(t *testing.T) {
 		},
 		{
 			name:    "share already exists",
-			wantErr: ErrShareAlreadyExists,
+			wantErr: domainErrors.ErrShareAlreadyExists,
 			share:   plainShare,
 			mock: func() {
 				shareRepo.ExpectedCalls = nil
@@ -1075,7 +1072,7 @@ func TestShareApplication_RegisterShare(t *testing.T) {
 		},
 		{
 			name:    "repository error",
-			wantErr: ErrInternal,
+			wantErr: domainErrors.ErrInternal,
 			share:   plainShare,
 			mock: func() {
 				shareRepo.ExpectedCalls = nil
@@ -1094,7 +1091,7 @@ func TestShareApplication_RegisterShare(t *testing.T) {
 			projectRepo.On("Get", mock.Anything, "project_id").Return(p, nil)
 			ass := assert.New(t)
 			err := app.RegisterShare(ctx, tt.share, tt.opts...)
-			ass.ErrorIs(tt.wantErr, err)
+			ass.Equal(tt.wantErr, domainErrors.Public(err))
 		})
 	}
 }
@@ -1108,8 +1105,8 @@ func TestShareApplication_DeleteShare(t *testing.T) {
 	encryptionPartsRepo := new(encryptionpartsmockrepo.MockEncryptionPartsRepository)
 	encryptionFactory := encryption.NewEncryptionFactory(encryptionPartsRepo, projectRepo)
 	keychainRepo := new(keychainmockrepo.MockKeychainRepository)
-	shareSvc := sharesvc.New(shareRepo, keychainRepo, encryptionFactory)
-	app := New(shareSvc, shareRepo, projectRepo, userRepo, keychainRepo, encryptionFactory)
+	shareSvc := sharesvc.New(shareRepo, keychainRepo)
+	app := New(shareSvc, shareRepo, projectRepo, userRepo, encryptionFactory)
 
 	testKeychain := &keychain.Keychain{
 		ID:     "test_keychain",
@@ -1145,18 +1142,19 @@ func TestShareApplication_DeleteShare(t *testing.T) {
 		},
 		{
 			name:    "share not found",
-			wantErr: ErrShareNotFound,
+			wantErr: domainErrors.ErrShareNotFound,
 			mock: func() {
 				shareRepo.ExpectedCalls = nil
 				keychainRepo.ExpectedCalls = nil
 				shareRepo.On("GetByReferenceAndKeychain", mock.Anything, mock.Anything, mock.Anything).Return(nil, domainErrors.ErrShareNotFound)
 				keychainRepo.On("GetByUserID", mock.Anything, mock.Anything).Return(testKeychain, nil)
+				shareRepo.On("GetByReferenceForProjectAndUserID", mock.Anything, share.DefaultReference, "project_id", "user_id").Return(nil, domainErrors.ErrShareNotFound)
 				shareRepo.On("GetByUserID", mock.Anything, "user_id").Return(nil, domainErrors.ErrShareNotFound)
 			},
 		},
 		{
 			name:    "share not found (by reference)",
-			wantErr: ErrShareNotFound,
+			wantErr: domainErrors.ErrShareNotFound,
 			mock: func() {
 				shareRepo.ExpectedCalls = nil
 				keychainRepo.ExpectedCalls = nil
@@ -1166,7 +1164,7 @@ func TestShareApplication_DeleteShare(t *testing.T) {
 		},
 		{
 			name:    "repository error",
-			wantErr: ErrInternal,
+			wantErr: domainErrors.ErrInternal,
 			mock: func() {
 				shareRepo.ExpectedCalls = nil
 				shareRepo.On("GetByUserID", mock.Anything, "user_id").Return(nil, errors.New("repository error"))
@@ -1174,7 +1172,7 @@ func TestShareApplication_DeleteShare(t *testing.T) {
 		},
 		{
 			name:    "delete error",
-			wantErr: ErrInternal,
+			wantErr: domainErrors.ErrInternal,
 			mock: func() {
 				shareRepo.ExpectedCalls = nil
 				shareRepo.On("GetByUserID", mock.Anything, "user_id").Return(&share.Share{ID: "share-id"}, nil)
@@ -1195,7 +1193,7 @@ func TestShareApplication_DeleteShare(t *testing.T) {
 		},
 		{
 			name:    "project-encrypted share on 2FA project without session",
-			wantErr: ErrOTPVerificationRequired,
+			wantErr: domainErrors.ErrOTPVerificationRequired,
 			mock: func() {
 				shareRepo.ExpectedCalls = nil
 				projectRepo.ExpectedCalls = nil
@@ -1210,7 +1208,7 @@ func TestShareApplication_DeleteShare(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.mock()
 			err := app.DeleteShare(ctx, tt.reference)
-			assert.ErrorIs(t, tt.wantErr, err)
+			assert.Equal(t, tt.wantErr, domainErrors.Public(err))
 		})
 	}
 }
@@ -1224,8 +1222,8 @@ func TestShareApplication_UpdateShare(t *testing.T) {
 	encryptionPartsRepo := new(encryptionpartsmockrepo.MockEncryptionPartsRepository)
 	encryptionFactory := encryption.NewEncryptionFactory(encryptionPartsRepo, projectRepo)
 	keychainRepo := new(keychainmockrepo.MockKeychainRepository)
-	shareSvc := sharesvc.New(shareRepo, keychainRepo, encryptionFactory)
-	app := New(shareSvc, shareRepo, projectRepo, userRepo, keychainRepo, encryptionFactory)
+	shareSvc := sharesvc.New(shareRepo, keychainRepo)
+	app := New(shareSvc, shareRepo, projectRepo, userRepo, encryptionFactory)
 	updates := &share.Share{
 		ID:                   "share-id",
 		Secret:               "secret",
@@ -1251,7 +1249,7 @@ func TestShareApplication_UpdateShare(t *testing.T) {
 		},
 		{
 			name:    "share not found",
-			wantErr: ErrShareNotFound,
+			wantErr: domainErrors.ErrShareNotFound,
 			mock: func() {
 				shareRepo.ExpectedCalls = nil
 				keychainRepo.ExpectedCalls = nil
@@ -1260,7 +1258,7 @@ func TestShareApplication_UpdateShare(t *testing.T) {
 		},
 		{
 			name:    "repository error",
-			wantErr: ErrInternal,
+			wantErr: domainErrors.ErrInternal,
 			mock: func() {
 				shareRepo.ExpectedCalls = nil
 				shareRepo.On("GetByReferenceForProjectAndUserID", mock.Anything, share.DefaultReference, "project_id", "user_id").Return(nil, errors.New("repository error"))
@@ -1269,7 +1267,7 @@ func TestShareApplication_UpdateShare(t *testing.T) {
 		{
 			name:    "delete error",
 			updates: updates,
-			wantErr: ErrInternal,
+			wantErr: domainErrors.ErrInternal,
 			mock: func() {
 				shareRepo.ExpectedCalls = nil
 				shareRepo.On("GetByReferenceForProjectAndUserID", mock.Anything, share.DefaultReference, "project_id", "user_id").Return(&share.Share{ID: "share-id"}, nil)
@@ -1283,7 +1281,7 @@ func TestShareApplication_UpdateShare(t *testing.T) {
 			tt.mock()
 			ass := assert.New(t)
 			_, err := app.UpdateShare(ctx, tt.updates, "default")
-			ass.ErrorIs(tt.wantErr, err)
+			ass.Equal(tt.wantErr, domainErrors.Public(err))
 		})
 	}
 }
@@ -1294,7 +1292,7 @@ func TestShareApplication_BulkEncryptionLookupsUseAuthenticatedProject(t *testin
 	ctx := contexter.WithProjectID(context.Background(), "project_id")
 	shareRepo := new(sharemockrepo.MockShareRepository)
 	shareRepo.Test(t)
-	app := New(nil, shareRepo, nil, nil, nil, nil)
+	app := New(nil, shareRepo, nil, nil, nil)
 
 	references := []string{"ref-1", "ref-2"}
 	externalUserIDs := []string{"ext-1", "ext-2"}
@@ -1326,13 +1324,13 @@ func TestShareApplication_UpdateShare_2FA(t *testing.T) {
 	encryptionPartsRepo := new(encryptionpartsmockrepo.MockEncryptionPartsRepository)
 	encryptionFactory := encryption.NewEncryptionFactory(encryptionPartsRepo, projectRepo)
 	keychainRepo := new(keychainmockrepo.MockKeychainRepository)
-	shareSvc := sharesvc.New(shareRepo, keychainRepo, encryptionFactory)
-	app := New(shareSvc, shareRepo, projectRepo, userRepo, keychainRepo, encryptionFactory)
+	shareSvc := sharesvc.New(shareRepo, keychainRepo)
+	app := New(shareSvc, shareRepo, projectRepo, userRepo, encryptionFactory)
 	key, err := random.GenerateRandomString(32)
 	if err != nil {
 		t.Fatalf("%s", key)
 	}
-	storedPart, projectPart, err := encryptionFactory.CreateReconstructionStrategy().Split(key)
+	storedPart, projectPart, err := project.SplitKey(key)
 	if err != nil {
 		t.Fatalf("failed to generate encryption key: %v", err)
 	}
@@ -1357,9 +1355,9 @@ func TestShareApplication_UpdateShare_2FA(t *testing.T) {
 		opts    []Option
 		wantErr error
 	}{
-		{name: "raw part rejected", enable: true, opts: []Option{WithEncryptionPart(string(projectPart))}, wantErr: ErrOTPVerificationRequired},
-		{name: "session without OTP rejected", enable: true, session: sessionFor("ext_user", false), opts: []Option{WithEncryptionSession("sessionID")}, wantErr: ErrOTPVerificationRequired},
-		{name: "another user's OTP session rejected", enable: true, session: sessionFor("someone_else", true), opts: []Option{WithEncryptionSession("sessionID")}, wantErr: ErrInvalidEncryptionSession},
+		{name: "raw part rejected", enable: true, opts: []Option{WithEncryptionPart(string(projectPart))}, wantErr: domainErrors.ErrOTPVerificationRequired},
+		{name: "session without OTP rejected", enable: true, session: sessionFor("ext_user", false), opts: []Option{WithEncryptionSession("sessionID")}, wantErr: domainErrors.ErrOTPVerificationRequired},
+		{name: "another user's OTP session rejected", enable: true, session: sessionFor("someone_else", true), opts: []Option{WithEncryptionSession("sessionID")}, wantErr: domainErrors.ErrInvalidEncryptionSession},
 		{name: "own OTP session accepted", enable: true, session: sessionFor("ext_user", true), opts: []Option{WithEncryptionSession("sessionID")}},
 		{name: "no 2FA: raw part accepted", enable: false, opts: []Option{WithEncryptionPart(string(projectPart))}},
 	}

@@ -2,9 +2,10 @@ package apptest
 
 import (
 	"errors"
+	domainErrors "github.com/openfort-xyz/shield/internal/core/domain/errors"
+	"github.com/openfort-xyz/shield/internal/core/domain/project"
 	"testing"
 
-	sssrec "github.com/openfort-xyz/shield/internal/adapters/encryption/sss_reconstruction_strategy"
 	"github.com/openfort-xyz/shield/internal/adapters/repositories/sql/dbtest"
 	"github.com/openfort-xyz/shield/internal/applications/shareapp"
 	"github.com/openfort-xyz/shield/internal/core/domain/share"
@@ -22,8 +23,8 @@ func TestRegisterShare_WrongPartIsRejectedNotStored(t *testing.T) {
 		&share.Share{Secret: "wallet-share", Entropy: share.EntropyProject},
 		shareapp.WithEncryptionPart(otherProjectsPart))
 
-	if !errors.Is(err, shareapp.ErrInvalidEncryptionPart) {
-		t.Errorf("RegisterShare with a wrong part: err = %v, want %v", err, shareapp.ErrInvalidEncryptionPart)
+	if !errors.Is(err, domainErrors.ErrInvalidEncryptionPart) {
+		t.Errorf("RegisterShare with a wrong part: err = %v, want %v", err, domainErrors.ErrInvalidEncryptionPart)
 	}
 	if n := apps.ShareCount(t, p); n != 0 {
 		t.Errorf("share stored under a wrong key: %d share rows, want 0", n)
@@ -38,7 +39,7 @@ func TestGetShare_LegacyKeyWithoutCheckStillDecrypts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
-	storedPart, projectPart, err := sssrec.NewSSSReconstructionStrategy().Split(key)
+	storedPart, projectPart, err := project.SplitKey(key)
 	if err != nil {
 		t.Fatalf("split: %v", err)
 	}

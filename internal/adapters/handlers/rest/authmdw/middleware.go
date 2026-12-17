@@ -2,139 +2,128 @@ package authmdw
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net/http"
 	"strings"
 
+	projauth "github.com/openfort-xyz/shield/internal/adapters/authenticators/project_authenticator"
+	"github.com/openfort-xyz/shield/internal/adapters/handlers/rest/api"
 	domainErrors "github.com/openfort-xyz/shield/internal/core/domain/errors"
 	"github.com/openfort-xyz/shield/internal/core/domain/project"
 	"github.com/openfort-xyz/shield/internal/core/ports/factories"
+	"github.com/openfort-xyz/shield/internal/core/ports/repositories"
 	"github.com/openfort-xyz/shield/internal/core/ports/services"
-
-	"github.com/openfort-xyz/shield/internal/adapters/handlers/rest/api"
 	"github.com/openfort-xyz/shield/pkg/contexter"
 )
 
-const TokenHeader = "Authorization"                                  //nolint:gosec
-const CookieHeader = "Cookie"                                        //nolint:gosec
-const AuthProviderHeader = "X-Auth-Provider"                         //nolint:gosec
-const APIKeyHeader = "X-API-Key"                                     //nolint:gosec
-const APISecretHeader = "X-API-Secret"                               //nolint:gosec
-const OpenfortProviderHeader = "X-Openfort-Provider"                 //nolint:gosec
-const OpenfortTokenTypeHeader = "X-Openfort-Token-Type"              //nolint:gosec
-const AccessControlAllowOriginHeader = "Access-Control-Allow-Origin" //nolint:gosec
-const EncryptionPartHeader = "X-Encryption-Part"                     //nolint:gosec
-const EncryptionSessionHeader = "X-Encryption-Session"               //nolint:gosec
-const UserIDHeader = "X-User-ID"                                     //nolint:gosec
-const AuthenticationTypeCustom = "custom"                            //nolint:gosec
-const AuthenticationTypeOpenfort = "openfort"                        //nolint:gosec
-const RequestIDHeader = "X-Request-ID"                               //nolint:gosec
+const (
+	TokenHeader             = "Authorization" //nolint:gosec
+	AuthProviderHeader      = "X-Auth-Provider"
+	APIKeyHeader            = "X-API-Key"    //nolint:gosec
+	APISecretHeader         = "X-API-Secret" //nolint:gosec
+	OpenfortProviderHeader  = "X-Openfort-Provider"
+	OpenfortTokenTypeHeader = "X-Openfort-Token-Type" //nolint:gosec
+	UserIDHeader            = "X-User-ID"
+
+	AuthenticationTypeCustom   = "custom"
+	AuthenticationTypeOpenfort = "openfort"
+)
 
 type Middleware struct {
-	authenticationFactory factories.AuthenticationFactory
-	identityFactory       factories.IdentityFactory
-	userService           services.UserService
-	projectService        services.ProjectService
+	projectRepo repositories.ProjectRepository
+	users       repositories.UserRepository
+	projects    services.ProjectService
+	identities  factories.IdentityFactory
 }
 
-func New(authenticationFactory factories.AuthenticationFactory, identityFactory factories.IdentityFactory, userService services.UserService, projectService services.ProjectService) *Middleware {
-	return &Middleware{
-		authenticationFactory: authenticationFactory,
-		identityFactory:       identityFactory,
-		userService:           userService,
-		projectService:        projectService,
-	}
+func New(projectRepo repositories.ProjectRepository, users repositories.UserRepository, projects services.ProjectService, identities factories.IdentityFactory) *Middleware {
+	return &Middleware{projectRepo: projectRepo, users: users, projects: projects, identities: identities}
 }
+
+// authenticated runs next with the context auth returns, or answers its error.
+func authenticated(next http.Handler, auth func(r *http.Request) (context.Context, error)) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, err := auth(r)
+		if err != nil {
+			api.Fail(w, r, err)
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+type newProjectAuthenticator func(repo repositories.ProjectRepository, apiKey, apiSecret string) *projauth.Authenticator
 
 // AuthenticateAPISecret authenticates the project's API key and secret and
 // refuses a disabled project.
 func (m *Middleware) AuthenticateAPISecret(next http.Handler) http.Handler {
-	return m.authenticateAPISecret(next, m.authenticationFactory.CreateProjectAuthenticator)
+	return m.authenticateProject(next, projauth.NewProjectAuthenticator)
 }
 
 // AuthenticateAPISecretAllowingDisabled is AuthenticateAPISecret that also
 // accepts a disabled project. Only project deletion uses it.
 func (m *Middleware) AuthenticateAPISecretAllowingDisabled(next http.Handler) http.Handler {
-	return m.authenticateAPISecret(next, m.authenticationFactory.CreateProjectAuthenticatorAllowingDisabled)
+	return m.authenticateProject(next, projauth.NewProjectAuthenticatorAllowingDisabled)
 }
 
-// projectAuthError maps a project authenticator's error to its response.
-func projectAuthError(err error) *api.Error {
-	if errors.Is(err, domainErrors.ErrProjectDisabled) {
-		return api.ErrProjectDisabled
-	}
-	return api.ErrInvalidAPICredentials
-}
-
-func (m *Middleware) authenticateAPISecret(next http.Handler, newAuthenticator func(apiKey, apiSecret string) factories.Authenticator) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		apiKey := r.Header.Get(APIKeyHeader)
-		if apiKey == "" {
-			api.RespondWithError(w, api.ErrMissingAPIKey)
-			return
-		}
-
-		apiSecret := r.Header.Get(APISecretHeader)
-		if apiSecret == "" {
-			api.RespondWithError(w, api.ErrMissingAPISecret)
-			return
-		}
-
-		authenticator := newAuthenticator(apiKey, apiSecret)
-		authentication, err := authenticator.Authenticate(r.Context())
+func (m *Middleware) authenticateProject(next http.Handler, newAuthenticator newProjectAuthenticator) http.Handler {
+	return authenticated(next, func(r *http.Request) (context.Context, error) {
+		ctx, err := m.withProject(r, newAuthenticator)
 		if err != nil {
-			api.RespondWithError(w, projectAuthError(err))
-			return
+			return nil, err
 		}
-		recheck := func() *api.Error {
-			again, err := authenticator.Authenticate(r.Context())
-			if err != nil {
-				return projectAuthError(err)
+		return ctx, readBodyThenRecheck(r, func() error {
+			again, err := m.withProject(r, newAuthenticator)
+			if err == nil && contexter.GetProjectID(again) != contexter.GetProjectID(ctx) {
+				err = api.ErrInvalidAPICredentials
 			}
-			if again.ProjectID != authentication.ProjectID {
-				return api.ErrInvalidAPICredentials
-			}
-			return nil
-		}
-		if !readBodyThenRecheck(w, r, recheck) {
-			return
-		}
-
-		ctx := contexter.WithProjectID(r.Context(), authentication.ProjectID)
-		ctx = contexter.WithAPIKey(ctx, apiKey)
-		ctx = contexter.WithAPISecret(ctx, apiSecret)
-		next.ServeHTTP(w, r.WithContext(ctx))
+			return err
+		})
 	})
+}
+
+// withProject authenticates the request's API key and secret with the first
+// authenticator that accepts them, and returns a context holding the project
+// and both credentials.
+func (m *Middleware) withProject(r *http.Request, newAuthenticators ...newProjectAuthenticator) (context.Context, error) {
+	apiKey := r.Header.Get(APIKeyHeader)
+	if apiKey == "" {
+		return nil, api.ErrMissingAPIKey
+	}
+	apiSecret := r.Header.Get(APISecretHeader)
+	if apiSecret == "" {
+		return nil, api.ErrMissingAPISecret
+	}
+
+	var refused error
+	for _, newAuthenticator := range newAuthenticators {
+		proj, err := newAuthenticator(m.projectRepo, apiKey, apiSecret).Authenticate(r.Context())
+		if err == nil {
+			ctx := contexter.WithProjectID(r.Context(), proj.ID)
+			ctx = contexter.WithAPIKey(ctx, apiKey)
+			return contexter.WithAPISecret(ctx, apiSecret), nil
+		}
+		if errors.Is(err, domainErrors.ErrProjectDisabled) {
+			return nil, err
+		}
+		refused = err
+	}
+	return nil, api.ErrInvalidAPICredentials.Because(refused)
 }
 
 // readBodyThenRecheck reads the whole (capped) body and then runs recheck, so
 // a request that held its body back while credentials were rotated or the
 // project was disabled or deleted is judged by the state after it arrived.
-// The handler gets the buffered body. It answers and returns false on failure.
-func readBodyThenRecheck(w http.ResponseWriter, r *http.Request, recheck func() *api.Error) bool {
-	body, ok := api.ReadBody(w, r)
-	if !ok {
-		return false
-	}
-	if apiErr := recheck(); apiErr != nil {
-		api.RespondWithError(w, apiErr)
-		return false
+// The handler gets the buffered body.
+func readBodyThenRecheck(r *http.Request, recheck func() error) error {
+	body, err := api.ReadBody(r)
+	if err != nil {
+		return err
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
-	return true
-}
-
-// liveProject returns the enabled project with apiKey.
-func (m *Middleware) liveProject(r *http.Request, apiKey string) (*project.Project, *api.Error) {
-	proj, err := m.projectService.GetByAPIKey(r.Context(), apiKey)
-	if err != nil {
-		return nil, api.ErrInvalidAPICredentials
-	}
-	if proj.DisabledAt != nil {
-		return nil, api.ErrProjectDisabled
-	}
-	return proj, nil
+	return recheck()
 }
 
 // AuthenticateAPIKeyRotationCommit accepts a project's pending API key (from
@@ -142,32 +131,8 @@ func (m *Middleware) liveProject(r *http.Request, apiKey string) (*project.Proje
 // records which key was presented. Committing with the pending key proves
 // the caller received it.
 func (m *Middleware) AuthenticateAPIKeyRotationCommit(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		apiKey := r.Header.Get(APIKeyHeader)
-		if apiKey == "" {
-			api.RespondWithError(w, api.ErrMissingAPIKey)
-			return
-		}
-
-		apiSecret := r.Header.Get(APISecretHeader)
-		if apiSecret == "" {
-			api.RespondWithError(w, api.ErrMissingAPISecret)
-			return
-		}
-
-		authentication, err := m.authenticationFactory.CreatePendingProjectAuthenticator(apiKey, apiSecret).Authenticate(r.Context())
-		if err != nil && !errors.Is(err, domainErrors.ErrProjectDisabled) {
-			authentication, err = m.authenticationFactory.CreateProjectAuthenticator(apiKey, apiSecret).Authenticate(r.Context())
-		}
-		if err != nil {
-			api.RespondWithError(w, projectAuthError(err))
-			return
-		}
-
-		ctx := contexter.WithProjectID(r.Context(), authentication.ProjectID)
-		ctx = contexter.WithAPIKey(ctx, apiKey)
-		ctx = contexter.WithAPISecret(ctx, apiSecret)
-		next.ServeHTTP(w, r.WithContext(ctx))
+	return authenticated(next, func(r *http.Request) (context.Context, error) {
+		return m.withProject(r, projauth.NewPendingProjectAuthenticator, projauth.NewProjectAuthenticator)
 	})
 }
 
@@ -176,212 +141,146 @@ func (m *Middleware) AuthenticateAPIKeyRotationCommit(next http.Handler) http.Ha
 // one, and records both. Committing with the pending secret proves the caller
 // received it. The pending secret authenticates nothing else.
 func (m *Middleware) AuthenticateAPISecretRotationCommit(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		apiKey := r.Header.Get(APIKeyHeader)
-		if apiKey == "" {
-			api.RespondWithError(w, api.ErrMissingAPIKey)
-			return
-		}
-
-		apiSecret := r.Header.Get(APISecretHeader)
-		if apiSecret == "" {
-			api.RespondWithError(w, api.ErrMissingAPISecret)
-			return
-		}
-
-		authentication, err := m.authenticationFactory.CreatePendingSecretProjectAuthenticator(apiKey, apiSecret).Authenticate(r.Context())
-		if err != nil && !errors.Is(err, domainErrors.ErrProjectDisabled) {
-			authentication, err = m.authenticationFactory.CreateProjectAuthenticator(apiKey, apiSecret).Authenticate(r.Context())
-		}
-		if err != nil {
-			api.RespondWithError(w, projectAuthError(err))
-			return
-		}
-
-		ctx := contexter.WithProjectID(r.Context(), authentication.ProjectID)
-		ctx = contexter.WithAPIKey(ctx, apiKey)
-		ctx = contexter.WithAPISecret(ctx, apiSecret)
-		next.ServeHTTP(w, r.WithContext(ctx))
+	return authenticated(next, func(r *http.Request) (context.Context, error) {
+		return m.withProject(r, projauth.NewPendingSecretProjectAuthenticator, projauth.NewProjectAuthenticator)
 	})
 }
 
+// PreRegisterUser resolves the user an API-secret caller names in headers.
 func (m *Middleware) PreRegisterUser(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return authenticated(next, func(r *http.Request) (context.Context, error) {
 		userID := r.Header.Get(UserIDHeader)
 		if userID == "" {
-			api.RespondWithError(w, api.ErrMissingUserID)
-			return
+			return nil, api.ErrMissingUserID
 		}
-
-		providerStr := r.Header.Get(AuthProviderHeader)
-		if providerStr == "" {
-			api.RespondWithError(w, api.ErrMissingAuthProvider)
-			return
-		}
-
 		projectID := contexter.GetProjectID(r.Context())
-
-		var identity factories.Identity
-		var err error
-		switch providerStr {
-		case AuthenticationTypeCustom:
-			identity, err = m.identityFactory.CreateCustomIdentity(r.Context(), projectID)
-		case AuthenticationTypeOpenfort:
-			identity, err = m.identityFactory.CreateOpenfortIdentity(r.Context(), projectID, nil, nil, "")
-		default:
-			api.RespondWithError(w, api.ErrInvalidAuthProvider)
-			return
-		}
+		identity, err := m.identity(r, projectID, nil, nil, "")
 		if err != nil {
-			api.RespondWithError(w, api.ErrInvalidAuthProvider)
-			return
+			return nil, err
 		}
-
-		usr, err := m.userService.GetOrCreate(r.Context(), projectID, userID, identity.GetProviderID())
+		usr, err := m.users.GetOrCreate(r.Context(), projectID, userID, identity.GetProviderID())
 		if err != nil {
-			api.RespondWithError(w, api.ErrPreRegisterUser)
-			return
+			return nil, api.ErrPreRegisterUser.Because(err)
 		}
-
-		ctx := contexter.WithUserID(r.Context(), usr.ID)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		return contexter.WithUserID(r.Context(), usr.ID), nil
 	})
 }
 
-func getTokenFromHeader(header string) (string, error) {
-	if header == "" {
-		return "", api.ErrMissingToken
+// identity builds the identity the X-Auth-Provider header asks for. The
+// arguments after projectID apply to Openfort only.
+func (m *Middleware) identity(r *http.Request, projectID string, provider, tokenType *string, sessionCookie string) (identity factories.Identity, err error) {
+	switch r.Header.Get(AuthProviderHeader) {
+	case "":
+		return nil, api.ErrMissingAuthProvider
+	case AuthenticationTypeCustom:
+		identity, err = m.identities.CreateCustomIdentity(r.Context(), projectID)
+	case AuthenticationTypeOpenfort:
+		identity, err = m.identities.CreateOpenfortIdentity(r.Context(), projectID, provider, tokenType, sessionCookie)
+	default:
+		return nil, api.ErrInvalidAuthProvider
 	}
-
-	splittedToken := strings.Split(header, " ")
-
-	// Only Bearer token type is supported; other schemes (Basic, Digest, etc.) are rejected here by the 2-part split.
-	if len(splittedToken) != 2 {
-		return "", api.ErrInvalidToken
-	}
-
-	return splittedToken[1], nil
-}
-
-// This is a bit weird, but there's no standard name for the cookie field
-// RFC 6265 specifies at most the name of the cookie header, but nothing for this particular field
-func getTokenFromCookie(r *http.Request, cookieFieldName string) (string, error) {
-	cookie, err := r.Cookie(cookieFieldName)
 	if err != nil {
-		if errors.Is(err, http.ErrNoCookie) {
-			return "", api.ErrMissingToken
-		}
-		return "", api.ErrInvalidToken
+		return nil, api.ErrInvalidAuthProvider.Because(err)
 	}
-
-	token := cookie.Value
-	if token == "" {
-		return "", api.ErrMissingToken
-	}
-
-	return token, nil
+	return identity, nil
 }
 
+// AuthenticateUser authenticates an end user of an enabled project.
 func (m *Middleware) AuthenticateUser(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return authenticated(next, func(r *http.Request) (context.Context, error) {
 		apiKey := r.Header.Get(APIKeyHeader)
 		if apiKey == "" {
-			api.RespondWithError(w, api.ErrMissingAPIKey)
-			return
+			return nil, api.ErrMissingAPIKey
+		}
+		if r.Header.Get(AuthProviderHeader) == "" {
+			return nil, api.ErrMissingAuthProvider
+		}
+		proj, err := m.liveProject(r, apiKey)
+		if err != nil {
+			return nil, err
 		}
 
-		providerStr := r.Header.Get(AuthProviderHeader)
-		if providerStr == "" {
-			api.RespondWithError(w, api.ErrMissingAuthProvider)
-			return
-		}
-
-		proj, apiErr := m.liveProject(r, apiKey)
-		if apiErr != nil {
-			api.RespondWithError(w, apiErr)
-			return
-		}
-
-		var identity factories.Identity
+		// Cookie-session projects reach us same-origin under the customer's delegated
+		// host: the browser attaches the session cookie and there is no bearer token.
 		var sessionCookie string
-		var err error
-
-		switch providerStr {
-		case AuthenticationTypeCustom:
-			identity, err = m.identityFactory.CreateCustomIdentity(r.Context(), proj.ID)
-		case AuthenticationTypeOpenfort:
-			var openfortProvider *string
-			if r.Header.Get(OpenfortProviderHeader) != "" {
-				openfortProvider = new(string)
-				*openfortProvider = r.Header.Get(OpenfortProviderHeader)
-			}
-			var openfortTokenType *string
-			if r.Header.Get(OpenfortTokenTypeHeader) != "" {
-				openfortTokenType = new(string)
-				*openfortTokenType = r.Header.Get(OpenfortTokenTypeHeader)
-			}
-			// Cookie-session projects reach us same-origin under the customer's delegated
-			// host: the browser attaches the session cookie and there is no bearer token.
-			if r.Header.Get(TokenHeader) == "" {
-				sessionCookie = r.Header.Get(CookieHeader)
-			}
-			identity, err = m.identityFactory.CreateOpenfortIdentity(r.Context(), proj.ID, openfortProvider, openfortTokenType, sessionCookie)
-		default:
-			api.RespondWithError(w, api.ErrInvalidAuthProvider)
-			return
+		if r.Header.Get(AuthProviderHeader) == AuthenticationTypeOpenfort && r.Header.Get(TokenHeader) == "" {
+			sessionCookie = r.Header.Get("Cookie")
 		}
+		identity, err := m.identity(r, proj.ID, optionalHeader(r, OpenfortProviderHeader), optionalHeader(r, OpenfortTokenTypeHeader), sessionCookie)
 		if err != nil {
-			api.RespondWithError(w, api.ErrInvalidAuthProvider)
-			return
+			return nil, err
 		}
-
-		// Determine the token source based on the identity type. A cookie-session
-		// identity validates the forwarded Cookie header itself, so it has no token.
+		// A cookie-session identity validates the forwarded Cookie header itself.
 		var token string
-		switch {
-		case sessionCookie != "":
-		case identity.GetCookieFieldName() == "":
-			// Also default path for Openfort identity (which does not use cookies)
-			token, err = getTokenFromHeader(r.Header.Get(TokenHeader))
-		default:
-			// Cookie vs header ARE mutually exclusive, otherwise it's not clear which one we should obey
-			if r.Header.Get(TokenHeader) != "" {
-				api.RespondWithError(w, api.ErrInvalidToken)
-				return
+		if sessionCookie == "" {
+			if token = userToken(r, identity.GetCookieFieldName()); token == "" {
+				return nil, api.ErrInvalidToken
 			}
-			token, err = getTokenFromCookie(r, identity.GetCookieFieldName())
-			// We could potentially recover from the previous error and fall back to the header,
-			// but again it would be a bit weird to have both a cookie and a header for the same identity type.
-			// So we just return an error if the cookie is not present
 		}
 
-		if err != nil {
-			api.RespondWithError(w, api.ErrInvalidToken)
-			return
+		who, err := identity.Identify(r.Context(), token)
+		if err == nil && who.ExternalUserID == "" {
+			// Every user the provider fails to name would share one account.
+			err = errors.New("auth provider returned no user ID")
 		}
-
-		authenticator := m.authenticationFactory.CreateUserAuthenticator(proj, token, identity)
-		authentication, err := authenticator.Authenticate(r.Context())
 		if err != nil {
-			api.RespondWithError(w, api.ErrInvalidToken)
-			return
+			return nil, api.ErrInvalidToken.Because(err)
 		}
-		recheck := func() *api.Error {
-			again, apiErr := m.liveProject(r, apiKey)
-			if apiErr == nil && again.ID != proj.ID {
-				apiErr = api.ErrInvalidAPICredentials
+		usr, err := m.users.GetOrCreate(r.Context(), proj.ID, who.ExternalUserID, identity.GetProviderID())
+		if err != nil {
+			return nil, api.ErrInvalidToken.Because(err)
+		}
+		err = readBodyThenRecheck(r, func() error {
+			again, err := m.liveProject(r, apiKey)
+			if err == nil && again.ID != proj.ID {
+				err = api.ErrInvalidAPICredentials
 			}
-			return apiErr
-		}
-		if !readBodyThenRecheck(w, r, recheck) {
-			return
-		}
+			return err
+		})
 
-		ctx := contexter.WithUserID(r.Context(), authentication.UserID)
-		ctx = contexter.WithProjectID(ctx, authentication.ProjectID)
-		ctx = contexter.WithExternalUserID(ctx, authentication.ExternalUserID)
-		ctx = contexter.WithAltExternalUserID(ctx, authentication.AltExternalUserID)
-		ctx = contexter.WithProviderID(ctx, identity.GetProviderID())
-		next.ServeHTTP(w, r.WithContext(ctx))
+		ctx := contexter.WithUserID(r.Context(), usr.ID)
+		ctx = contexter.WithProjectID(ctx, proj.ID)
+		ctx = contexter.WithExternalUserID(ctx, who.ExternalUserID)
+		ctx = contexter.WithAltExternalUserID(ctx, who.AltExternalUserID)
+		return contexter.WithProviderID(ctx, identity.GetProviderID()), err
 	})
+}
+
+// liveProject returns the enabled project with apiKey.
+func (m *Middleware) liveProject(r *http.Request, apiKey string) (*project.Project, error) {
+	proj, err := m.projects.GetByAPIKey(r.Context(), apiKey)
+	if err != nil {
+		return nil, api.ErrInvalidAPICredentials.Because(err)
+	}
+	if proj.DisabledAt != nil {
+		return nil, api.ErrProjectDisabled
+	}
+	return proj, nil
+}
+
+// userToken returns the token of a "<scheme> <token>" Authorization header or,
+// for a project that configures a cookie field, of that cookie. It returns ""
+// when the token is missing, and for a request carrying both, since which one
+// to obey would be ambiguous.
+func userToken(r *http.Request, cookieField string) string {
+	header := r.Header.Get(TokenHeader)
+	if cookieField == "" {
+		_, token, _ := strings.Cut(header, " ")
+		if strings.Contains(token, " ") {
+			return ""
+		}
+		return token
+	}
+	cookie, err := r.Cookie(cookieField)
+	if header != "" || err != nil {
+		return ""
+	}
+	return cookie.Value
+}
+
+func optionalHeader(r *http.Request, name string) *string {
+	if value := r.Header.Get(name); value != "" {
+		return &value
+	}
+	return nil
 }

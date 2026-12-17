@@ -2,10 +2,14 @@ package jwk
 
 import (
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"strings"
 
 	jwt "github.com/golang-jwt/jwt/v5"
 )
+
+var ErrInvalidToken = errors.New("invalid token")
 
 // Validate checks token against operator-configured JWK URLs (such as
 // Openfort's), fetched without the tenant URL policy.
@@ -38,47 +42,39 @@ func validate(sets *keySets, token string, jwkURLs []string, opts ...jwt.ParserO
 		return "", err
 	}
 
-	opts = append(opts, jwt.WithValidMethods(asymmetricMethods), jwt.WithExpirationRequired())
-	parsed, err := jwt.Parse(token, k.Keyfunc, opts...)
+	sub, err := Subject(token, k.Keyfunc, append(opts, jwt.WithValidMethods(asymmetricMethods))...)
 	if err != nil {
-		return "", ErrInvalidToken
+		return "", fmt.Errorf("%w: %w", ErrInvalidToken, err)
 	}
+	return sub, nil
+}
 
-	claims := parsed.Claims.(jwt.MapClaims)
-	sub, ok := claims["sub"].(string)
-	if !ok || sub == "" {
+// Subject returns the sub claim of a token that key and opts accept. The
+// token must expire and must name a subject.
+func Subject(token string, key jwt.Keyfunc, opts ...jwt.ParserOption) (string, error) {
+	parsed, err := jwt.Parse(token, key, append(opts, jwt.WithExpirationRequired())...)
+	if err != nil {
+		return "", err
+	}
+	sub, err := parsed.Claims.GetSubject()
+	if err != nil || sub == "" {
 		return "", ErrInvalidToken
 	}
 	return sub, nil
 }
 
-// IsJWT checks if the provided string is a valid JWT token format.
-// Returns true if the string is a JWT, false if it's an arbitrary access token.
+// IsJWT reports whether token has the form of a JWT (three base64url parts),
+// as opposed to an opaque access token.
 func IsJWT(token string) bool {
-	// JWT tokens have exactly 3 parts separated by dots
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return false
 	}
-
-	// Each part should be base64url encoded
-	// Check if each part can be decoded (basic validation)
 	for _, part := range parts {
-		if part == "" {
+		_, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(part, "="))
+		if part == "" || err != nil {
 			return false
 		}
-
-		// Try to decode each part as base64url
-		// JWT uses base64url encoding (RawURLEncoding)
-		_, err := base64.RawURLEncoding.DecodeString(part)
-		if err != nil {
-			// Try with padding in case it's standard base64
-			_, err = base64.URLEncoding.DecodeString(part)
-			if err != nil {
-				return false
-			}
-		}
 	}
-
 	return true
 }

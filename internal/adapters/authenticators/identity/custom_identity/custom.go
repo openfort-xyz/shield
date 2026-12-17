@@ -2,7 +2,6 @@ package cstmidty
 
 import (
 	"context"
-	"log/slog"
 
 	"github.com/openfort-xyz/shield/internal/core/domain/authentication"
 	domainErrors "github.com/openfort-xyz/shield/internal/core/domain/errors"
@@ -12,12 +11,10 @@ import (
 	jwt "github.com/golang-jwt/jwt/v5"
 
 	"github.com/openfort-xyz/shield/internal/core/domain/provider"
-	"github.com/openfort-xyz/shield/pkg/logger"
 )
 
 type CustomIdentityFactory struct {
 	config *provider.CustomConfig
-	logger *slog.Logger
 }
 
 var _ factories.Identity = (*CustomIdentityFactory)(nil)
@@ -25,7 +22,6 @@ var _ factories.Identity = (*CustomIdentityFactory)(nil)
 func NewCustomIdentityFactory(providerConfig *provider.CustomConfig) factories.Identity {
 	return &CustomIdentityFactory{
 		config: providerConfig,
-		logger: logger.New("custom_provider"),
 	}
 }
 
@@ -33,9 +29,7 @@ func (c *CustomIdentityFactory) GetProviderID() string {
 	return c.config.ProviderID
 }
 
-func (c *CustomIdentityFactory) Identify(ctx context.Context, token string) (authentication.Identity, error) {
-	c.logger.InfoContext(ctx, "identifying user")
-
+func (c *CustomIdentityFactory) Identify(_ context.Context, token string) (authentication.Identity, error) {
 	var externalUserID string
 	var err error
 	switch {
@@ -44,14 +38,9 @@ func (c *CustomIdentityFactory) Identify(ctx context.Context, token string) (aut
 	case c.config.JWK != "":
 		externalUserID, err = jwk.ValidateTenant(token, c.config.JWK, c.claimChecks()...)
 	default:
-		return authentication.Identity{}, domainErrors.ErrProviderMisconfigured
+		err = domainErrors.ErrProviderMisconfigured
 	}
-	if err != nil {
-		c.logger.ErrorContext(ctx, "failed to validate jwt", logger.Error(err))
-		return authentication.Identity{}, err
-	}
-
-	return authentication.Identity{ExternalUserID: externalUserID}, nil
+	return authentication.Identity{ExternalUserID: externalUserID}, err
 }
 
 func (c *CustomIdentityFactory) GetCookieFieldName() string {
@@ -76,21 +65,8 @@ func (c *CustomIdentityFactory) claimChecks() []jwt.ParserOption {
 
 func (c *CustomIdentityFactory) validatePEM(token string) (string, error) {
 	keyFunc, validMethods, err := getKeyFuncFromPEM([]byte(c.config.PEM), c.config.KeyType)
-
-	if err != nil {
-		c.logger.ErrorContext(context.Background(), "failed to parse PEM file", logger.Error(err))
-		return "", err
-	}
-
-	opts := append(c.claimChecks(), jwt.WithValidMethods(validMethods), jwt.WithExpirationRequired())
-	parsed, err := jwt.Parse(token, keyFunc, opts...)
 	if err != nil {
 		return "", err
 	}
-	claims := parsed.Claims.(jwt.MapClaims)
-	sub, ok := claims["sub"].(string)
-	if !ok || sub == "" {
-		return "", domainErrors.ErrInvalidToken
-	}
-	return sub, nil
+	return jwk.Subject(token, keyFunc, append(c.claimChecks(), jwt.WithValidMethods(validMethods))...)
 }

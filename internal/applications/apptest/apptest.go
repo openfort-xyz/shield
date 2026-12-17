@@ -8,8 +8,7 @@ import (
 	"time"
 
 	"github.com/openfort-xyz/shield/internal/adapters/encryption"
-	"github.com/openfort-xyz/shield/internal/adapters/repositories/bunt"
-	"github.com/openfort-xyz/shield/internal/adapters/repositories/bunt/encryptionpartsrepo"
+	"github.com/openfort-xyz/shield/internal/adapters/repositories/memory"
 	"github.com/openfort-xyz/shield/internal/adapters/repositories/sql"
 	"github.com/openfort-xyz/shield/internal/adapters/repositories/sql/dbtest"
 	"github.com/openfort-xyz/shield/internal/adapters/repositories/sql/keychainrepo"
@@ -53,38 +52,23 @@ func NewWithShareRepo(t *testing.T, wrap func(repositories.ShareRepository) repo
 	t.Helper()
 	client := dbtest.RequireDB(t)
 
-	buntClient, err := bunt.New()
-	if err != nil {
-		t.Fatalf("bunt: %v", err)
-	}
-
 	projectRepo := projectrepo.New(client)
 	shareRepo := wrap(sharerepo.New(client))
 	keychainRepo := keychainrepo.New(client)
 	userRepo := userrepo.New(client)
-	encryptionPartsRepo := encryptionpartsrepo.New(buntClient)
+	encryptionPartsRepo := memory.New()
 	factory := encryption.NewEncryptionFactory(encryptionPartsRepo, projectRepo)
 	projectSvc := projectsvc.New(projectRepo, time.Minute)
-	shareSvc := sharesvc.New(shareRepo, keychainRepo, factory)
+	shareSvc := sharesvc.New(shareRepo, keychainRepo)
 
-	otpClock := &otp.RealClock{}
-	onboarding := otp.NewOnboardingTracker(otp.OnboardingTrackerConfig{
-		WindowMS:              otp.DefaultSecurityConfig.UserOnboardingWindowMS,
-		OTPGenerationWindowMS: otp.DefaultSecurityConfig.OTPGenerationWindowMS,
-		MaxAttempts:           otp.DefaultSecurityConfig.MaxUserOnboardAttempts,
-	}, otpClock)
-	otpSvc, err := otp.NewInMemoryOTPService(encryptionPartsRepo, onboarding, otp.DefaultSecurityConfig, otpClock)
-	if err != nil {
-		t.Fatalf("otp service: %v", err)
-	}
 	notifier := &Notifier{sent: map[string][]string{}}
 
 	return Apps{
 		DB:    client,
-		Share: shareapp.New(shareSvc, shareRepo, projectRepo, userRepo, keychainRepo, factory),
-		Project: projectapp.New(projectSvc, projectRepo, nil, providerrepo.New(client), shareRepo, notificationsrepo.New(client),
-			usercontactrepo.New(client), factory, encryptionPartsRepo, otpSvc, notifier,
-			projectapp.NewRequestTracker(otpClock)),
+		Share: shareapp.New(shareSvc, shareRepo, projectRepo, userRepo, factory),
+		Project: projectapp.New(projectSvc, projectRepo, providerrepo.New(client), shareRepo, notificationsrepo.New(client),
+			usercontactrepo.New(client), factory, encryptionPartsRepo, otp.New(encryptionPartsRepo, otp.DefaultConfig, otp.RealClock{}), notifier,
+			projectapp.NewRequestTracker(otp.RealClock{})),
 		ProjectSvc:  projectSvc,
 		ProjectRepo: projectRepo,
 		ShareRepo:   shareRepo,

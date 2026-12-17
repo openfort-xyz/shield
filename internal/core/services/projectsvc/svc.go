@@ -4,8 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
-	"log/slog"
 	"sync"
 	"time"
 
@@ -15,7 +13,6 @@ import (
 	"github.com/openfort-xyz/shield/internal/core/domain/project"
 	"github.com/openfort-xyz/shield/internal/core/ports/repositories"
 	"github.com/openfort-xyz/shield/internal/core/ports/services"
-	"github.com/openfort-xyz/shield/pkg/logger"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -26,7 +23,6 @@ type cacheEntry struct {
 
 type service struct {
 	repo     repositories.ProjectRepository
-	logger   *slog.Logger
 	cost     int
 	cache    map[string]*cacheEntry
 	cacheMu  sync.RWMutex
@@ -41,7 +37,6 @@ var _ services.ProjectService = (*service)(nil)
 func New(repo repositories.ProjectRepository, cacheTTL time.Duration) services.ProjectService {
 	return &service{
 		repo:     repo,
-		logger:   logger.New("project_service"),
 		cost:     bcrypt.DefaultCost,
 		cache:    make(map[string]*cacheEntry),
 		cacheTTL: cacheTTL,
@@ -49,10 +44,8 @@ func New(repo repositories.ProjectRepository, cacheTTL time.Duration) services.P
 }
 
 func (s *service) Create(ctx context.Context, name string, enable2fa bool) (*project.Project, error) {
-	s.logger.InfoContext(ctx, "creating project", slog.String("name", name))
 	apiSecret, secretHash, err := s.newAPISecret()
 	if err != nil {
-		s.logger.ErrorContext(ctx, "failed to encrypt secret", logger.Error(err))
 		return nil, err
 	}
 
@@ -65,7 +58,6 @@ func (s *service) Create(ctx context.Context, name string, enable2fa bool) (*pro
 
 	err = s.repo.Create(ctx, proj)
 	if err != nil {
-		s.logger.ErrorContext(ctx, "failed to create project", logger.Error(err))
 		return nil, err
 	}
 
@@ -88,8 +80,6 @@ func (s *service) newAPISecret() (secret, hash string, err error) {
 }
 
 func (s *service) GetByAPIKey(ctx context.Context, apiKey string) (*project.Project, error) {
-	s.logger.InfoContext(ctx, "getting project by api key")
-
 	s.cacheMu.RLock()
 	entry, ok := s.cache[apiKey]
 	if ok && time.Now().Before(entry.expiresAt) {
@@ -109,7 +99,6 @@ func (s *service) GetByAPIKey(ctx context.Context, apiKey string) (*project.Proj
 
 	proj, err := s.repo.GetByAPIKey(ctx, apiKey)
 	if err != nil {
-		s.logger.ErrorContext(ctx, "failed to get project by api key", logger.Error(err))
 		return nil, err
 	}
 
@@ -132,50 +121,20 @@ func (s *service) SetDisabled(ctx context.Context, apiKey string, disabled bool)
 
 	// The cache is per process: other replicas keep serving the cached
 	// project until their entry expires (cacheTTL).
+	s.evict(apiKey)
+	return nil
+}
+
+func (s *service) evict(apiKey string) {
 	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
 	delete(s.cache, apiKey)
 	s.evictions++
-	s.cacheMu.Unlock()
-	return nil
-}
-
-func (s *service) SaveProjectRateLimits(ctx context.Context, projectID string, smsRateLimit int64, emailRateLimit int64) error {
-	s.logger.InfoContext(ctx, "save project rate limits", slog.String("project", projectID))
-
-	projectRateLimit := &project.RateLimit{
-		ProjectID:            projectID,
-		SMSRequestsPerHour:   smsRateLimit,
-		EmailRequestsPerHour: emailRateLimit,
-	}
-
-	err := s.repo.SaveProjectRateLimits(ctx, projectRateLimit)
-	if err != nil {
-		s.logger.ErrorContext(ctx, "failed to save project rate limits", logger.Error(err))
-	}
-
-	return err
-}
-
-func (s *service) SetEncryptionKey(ctx context.Context, projectID string, key *project.EncryptionKey, check project.CheckAPISecretFunc) error {
-	s.logger.InfoContext(ctx, "setting encryption key", slog.String("project_id", projectID))
-	err := s.repo.SetEncryptionKey(ctx, projectID, key, check)
-	if errors.Is(err, domainErrors.ErrEncryptionPartAlreadyExists) {
-		s.logger.WarnContext(ctx, "encryption part already exists", slog.String("project_id", projectID))
-		return err
-	}
-	if err != nil {
-		s.logger.ErrorContext(ctx, "failed to set encryption part", logger.Error(err))
-		return err
-	}
-
-	return nil
 }
 
 func (s *service) PrepareAPIKeyRotation(ctx context.Context, projectID, presentedKey, presentedSecret string, expiresAt time.Time) (string, error) {
-	s.logger.InfoContext(ctx, "preparing API key rotation", slog.String("project_id", projectID))
 	apiKey := uuid.NewString()
 	if err := s.repo.SetPendingAPIKey(ctx, projectID, apiKey, expiresAt, project.StillCurrent(presentedKey, presentedSecret)); err != nil {
-		s.logger.ErrorContext(ctx, "failed to set pending API key", logger.Error(err))
 		return "", err
 	}
 	return apiKey, nil
@@ -184,12 +143,10 @@ func (s *service) PrepareAPIKeyRotation(ctx context.Context, projectID, presente
 // CommitAPIKeyRotation decides under the project row lock, so a secret
 // commit that landed after authentication revokes presentedSecret here too.
 func (s *service) CommitAPIKeyRotation(ctx context.Context, projectID, presentedKey, presentedSecret string) (string, bool, error) {
-	s.logger.InfoContext(ctx, "committing API key rotation", slog.String("project_id", projectID))
-
 	var oldKey string
 	committed := false
 	err := s.repo.CommitAPIKeyRotation(ctx, projectID, func(state project.APIKeyRotation) (bool, error) {
-		if bcrypt.CompareHashAndPassword([]byte(state.APISecretHash), project.APISecretBytes(presentedSecret)) != nil {
+		if !project.SecretMatches(state.APISecretHash, presentedSecret) {
 			return false, domainErrors.ErrAPISecretRevoked
 		}
 		pending := state.PendingAPIKey != nil && state.PendingExpiresAt != nil
@@ -217,10 +174,7 @@ func (s *service) CommitAPIKeyRotation(ctx context.Context, projectID, presented
 	if committed {
 		// The cache is per process: other replicas keep accepting the old
 		// key on cached routes until their entry expires (cacheTTL).
-		s.cacheMu.Lock()
-		delete(s.cache, oldKey)
-		s.evictions++
-		s.cacheMu.Unlock()
+		s.evict(oldKey)
 	}
 	return presentedKey, committed, nil
 }
@@ -229,14 +183,11 @@ func (s *service) CommitAPIKeyRotation(ctx context.Context, projectID, presented
 // project row lock: a request that authenticated just before a commit must not
 // mint a new secret from the one that commit revoked.
 func (s *service) PrepareAPISecretRotation(ctx context.Context, projectID, presentedKey, presentedSecret string, expiresAt time.Time) (string, error) {
-	s.logger.InfoContext(ctx, "preparing API secret rotation", slog.String("project_id", projectID))
 	secret, hash, err := s.newAPISecret()
 	if err != nil {
-		s.logger.ErrorContext(ctx, "failed to generate API secret", logger.Error(err))
 		return "", err
 	}
 	if err := s.repo.SetPendingAPISecret(ctx, projectID, hash, expiresAt, project.StillCurrent(presentedKey, presentedSecret)); err != nil {
-		s.logger.ErrorContext(ctx, "failed to set pending API secret", logger.Error(err))
 		return "", err
 	}
 	return secret, nil
@@ -246,9 +197,6 @@ func (s *service) PrepareAPISecretRotation(ctx context.Context, projectID, prese
 // prepare or commit cannot change the state between the check and the swap.
 // The API-key cache needs no eviction: the secret check never reads it.
 func (s *service) CommitAPISecretRotation(ctx context.Context, projectID, presentedKey, presentedSecret string) (bool, error) {
-	s.logger.InfoContext(ctx, "committing API secret rotation", slog.String("project_id", projectID))
-
-	secret := project.APISecretBytes(presentedSecret)
 	committed := false
 	err := s.repo.CommitAPISecretRotation(ctx, projectID, func(state project.APISecretRotation) (bool, error) {
 		if presentedKey != state.APIKey {
@@ -256,14 +204,14 @@ func (s *service) CommitAPISecretRotation(ctx context.Context, projectID, presen
 		}
 		pending := state.PendingHash != nil && state.PendingExpiresAt != nil
 		expired := pending && time.Now().After(*state.PendingExpiresAt)
-		isPending := pending && bcrypt.CompareHashAndPassword([]byte(*state.PendingHash), secret) == nil
+		isPending := pending && project.SecretMatches(*state.PendingHash, presentedSecret)
 		switch {
 		case isPending && !expired:
 			committed = true
 			return true, nil
 		case isPending:
 			return false, domainErrors.ErrAPISecretRotationExpired
-		case bcrypt.CompareHashAndPassword([]byte(state.APISecretHash), secret) != nil:
+		case !project.SecretMatches(state.APISecretHash, presentedSecret):
 			return false, domainErrors.ErrNoPendingAPISecretRotation
 		case pending && !expired:
 			return false, domainErrors.ErrPendingAPISecretNotProven

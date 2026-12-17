@@ -11,7 +11,8 @@ type ProjectRepository interface {
 	Create(ctx context.Context, project *project.Project) error
 	SaveProjectRateLimits(ctx context.Context, rateLimits *project.RateLimit) error
 	Get(ctx context.Context, projectID string) (*project.Project, error)
-	GetWithRateLimit(ctx context.Context, projectID string) (*project.WithRateLimit, error)
+	// GetWithRateLimit is Get with the OTP rate limits filled in.
+	GetWithRateLimit(ctx context.Context, projectID string) (*project.Project, error)
 	GetByAPIKey(ctx context.Context, apiKey string) (*project.Project, error)
 	Delete(ctx context.Context, projectID string) error
 	// SetDisabled sets disabled_at (keeping an existing value) or clears it

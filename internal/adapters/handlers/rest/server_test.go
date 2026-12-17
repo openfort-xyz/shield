@@ -3,6 +3,7 @@ package rest
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,15 +14,13 @@ import (
 	"testing"
 	"testing/iotest"
 	"time"
-
-	"github.com/openfort-xyz/shield/internal/adapters/authenticators"
 )
 
 // newTestHandler builds the real router with no repositories or applications
 // behind it. Requests that an auth middleware rejects never reach them.
 func newTestHandler(t *testing.T, cfg *Config) http.Handler {
 	t.Helper()
-	return New(cfg, nil, nil, authenticators.NewAuthenticatorFactory(nil, nil), nil, nil, nil, nil).Handler()
+	return New(cfg, nil, nil, nil, nil, nil, nil, func(context.Context) error { return nil }).Handler()
 }
 
 func serve(h http.Handler, req *http.Request) (int, map[string]any) {

@@ -18,7 +18,6 @@ import (
 	"github.com/openfort-xyz/shield/internal/core/domain/provider"
 	"github.com/openfort-xyz/shield/internal/core/domain/share"
 	"github.com/openfort-xyz/shield/internal/core/services/projectsvc"
-	"github.com/openfort-xyz/shield/internal/core/services/providersvc"
 	"github.com/openfort-xyz/shield/pkg/contexter"
 	"github.com/openfort-xyz/shield/pkg/random"
 	"github.com/stretchr/testify/assert"
@@ -46,16 +45,15 @@ func TestProjectApplication_CreateProject(t *testing.T) {
 	notificationsRepo := new(notificationsmockrepo.MockNotificationsRepository)
 	userContactRepo := new(usercontactmockrepo.MockUserContactRepository)
 	projectService := projectsvc.New(projectRepo, 60*time.Second)
-	providerService := providersvc.New(providerRepo)
 	encryptionPartsRepo := new(encryptionpartsmockrepo.MockEncryptionPartsRepository)
 	encryptionFactory := encryption.NewEncryptionFactory(encryptionPartsRepo, projectRepo)
 	rateLimiter := NewRequestTracker(&TestClock{})
-	app := New(projectService, projectRepo, providerService, providerRepo, shareRepo, notificationsRepo, userContactRepo, encryptionFactory, encryptionPartsRepo, nil, nil, rateLimiter)
+	app := New(projectService, projectRepo, providerRepo, shareRepo, notificationsRepo, userContactRepo, encryptionFactory, encryptionPartsRepo, nil, nil, rateLimiter)
 
 	tc := []struct {
 		name     string
 		projName string
-		options  []ProjectOption
+		withKey  bool
 		wantErr  error
 		wantProj *project.Project
 		mock     func()
@@ -75,9 +73,7 @@ func TestProjectApplication_CreateProject(t *testing.T) {
 		{
 			name:     "success with encryption",
 			projName: "project_name",
-			options: []ProjectOption{
-				WithEncryptionKey(),
-			},
+			withKey:  true,
 			wantProj: &project.Project{
 				Name:           "project_name",
 				EncryptionPart: "encryption_part",
@@ -92,7 +88,7 @@ func TestProjectApplication_CreateProject(t *testing.T) {
 		{
 			name:     "create project error",
 			projName: "project_name",
-			wantErr:  ErrInternal,
+			wantErr:  domainErrors.ErrInternal,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				projectRepo.On("Create", mock.Anything, mock.AnythingOfType("*project.Project")).Return(errors.New("repository error"))
@@ -102,10 +98,8 @@ func TestProjectApplication_CreateProject(t *testing.T) {
 		{
 			name:     "encryption part error",
 			projName: "project_name",
-			options: []ProjectOption{
-				WithEncryptionKey(),
-			},
-			wantErr: ErrInternal,
+			withKey:  true,
+			wantErr:  domainErrors.ErrInternal,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				projectRepo.On("Create", mock.Anything, mock.AnythingOfType("*project.Project")).Return(nil)
@@ -117,10 +111,8 @@ func TestProjectApplication_CreateProject(t *testing.T) {
 		{
 			name:     "encryption part error and delete error",
 			projName: "project_name",
-			options: []ProjectOption{
-				WithEncryptionKey(),
-			},
-			wantErr: ErrInternal,
+			withKey:  true,
+			wantErr:  domainErrors.ErrInternal,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				projectRepo.On("Create", mock.Anything, mock.AnythingOfType("*project.Project")).Return(nil)
@@ -135,8 +127,8 @@ func TestProjectApplication_CreateProject(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.mock()
 			ass := assert.New(t)
-			proj, err := app.CreateProject(ctx, tt.projName, false, tt.options...)
-			ass.Equal(tt.wantErr, err)
+			proj, err := app.CreateProject(ctx, tt.projName, false, tt.withKey)
+			ass.Equal(tt.wantErr, domainErrors.Public(err))
 			if tt.wantErr == nil {
 				ass.Equal(tt.wantProj.Name, proj.Name)
 				ass.NotZero(proj.APIKey)
@@ -158,11 +150,10 @@ func TestProjectApplication_GetProject(t *testing.T) {
 	notificationsRepo := new(notificationsmockrepo.MockNotificationsRepository)
 	userContactRepo := new(usercontactmockrepo.MockUserContactRepository)
 	projectService := projectsvc.New(projectRepo, 60*time.Second)
-	providerService := providersvc.New(providerRepo)
 	encryptionPartsRepo := new(encryptionpartsmockrepo.MockEncryptionPartsRepository)
 	encryptionFactory := encryption.NewEncryptionFactory(encryptionPartsRepo, projectRepo)
 	rateLimiter := NewRequestTracker(&TestClock{})
-	app := New(projectService, projectRepo, providerService, providerRepo, shareRepo, notificationsRepo, userContactRepo, encryptionFactory, encryptionPartsRepo, nil, nil, rateLimiter)
+	app := New(projectService, projectRepo, providerRepo, shareRepo, notificationsRepo, userContactRepo, encryptionFactory, encryptionPartsRepo, nil, nil, rateLimiter)
 	projOK := &project.Project{
 		ID:             "project-id",
 		Name:           "project name",
@@ -193,7 +184,7 @@ func TestProjectApplication_GetProject(t *testing.T) {
 				projectRepo.On("Get", mock.Anything, mock.Anything).Return(nil, domainErrors.ErrProjectNotFound)
 			},
 			wantProj: nil,
-			wantErr:  ErrProjectNotFound,
+			wantErr:  domainErrors.ErrProjectNotFound,
 		},
 		{
 			name: "internal error",
@@ -202,7 +193,7 @@ func TestProjectApplication_GetProject(t *testing.T) {
 				projectRepo.On("Get", mock.Anything, mock.Anything).Return(nil, errors.New("repository error"))
 			},
 			wantProj: nil,
-			wantErr:  ErrInternal,
+			wantErr:  domainErrors.ErrInternal,
 		},
 	}
 
@@ -211,7 +202,7 @@ func TestProjectApplication_GetProject(t *testing.T) {
 			tt.mock()
 			ass := assert.New(t)
 			proj, err := app.GetProject(ctx)
-			ass.Equal(tt.wantErr, err)
+			ass.Equal(tt.wantErr, domainErrors.Public(err))
 			ass.Equal(tt.wantProj, proj)
 		})
 	}
@@ -226,25 +217,24 @@ func TestProjectApplication_AddProviders(t *testing.T) {
 	notificationsRepo := new(notificationsmockrepo.MockNotificationsRepository)
 	userContactRepo := new(usercontactmockrepo.MockUserContactRepository)
 	projectService := projectsvc.New(projectRepo, 60*time.Second)
-	providerService := providersvc.New(providerRepo)
 	encryptionPartsRepo := new(encryptionpartsmockrepo.MockEncryptionPartsRepository)
 	encryptionFactory := encryption.NewEncryptionFactory(encryptionPartsRepo, projectRepo)
 	rateLimiter := NewRequestTracker(&TestClock{})
-	app := New(projectService, projectRepo, providerService, providerRepo, shareRepo, notificationsRepo, userContactRepo, encryptionFactory, encryptionPartsRepo, nil, nil, rateLimiter)
+	app := New(projectService, projectRepo, providerRepo, shareRepo, notificationsRepo, userContactRepo, encryptionFactory, encryptionPartsRepo, nil, nil, rateLimiter)
 	validPEM := "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1ljaGMp9BrY6KQtUIWhw\ng2weyyF65zzNFR9VCxyxk7M/NCTvash6nJO4HwZ+/51YO6kZFr0JDdIMrMmNu/pE\na4FfvmAQJ+vDdc8LSwS7IWAp9y04MZVVFLEQzbToQ3kqkaJV5KsbKuADjm3JCXng\nkeOvuS04AeO4W2lB5BqQ+wX5TjAZ9P7xusJUd2ovk1kWVKeJDTxpAImpVhK2nLZ3\nFV/TWWVYutYFU1wmoRRyOeypTP4ZSPhKB5s6PqQuyl9KPqiWz7ESL9zAW3/yxONb\nEPc9pB8w/qXcW++g6iCYN66xH4punt7KuismzQwGysgnMyK6UnNuOJyJznPzAvB+\nQwIDAQAB\n-----END PUBLIC KEY-----\n"
 
 	tc := []struct {
 		name          string
 		wantErr       error
-		options       []ProviderOption
+		options       ProviderConfig
 		wantProviders int
 		mock          func()
 	}{
 		{
 			name: "success",
-			options: []ProviderOption{
-				WithOpenfort("publishableKey"),
-				WithCustomJWK("https://auth.example.com/.well-known/jwks.json"),
+			options: ProviderConfig{
+				PublishableKey: "publishableKey",
+				JWK:            "https://auth.example.com/.well-known/jwks.json",
 			},
 			wantErr:       nil,
 			wantProviders: 2,
@@ -256,8 +246,8 @@ func TestProjectApplication_AddProviders(t *testing.T) {
 		},
 		{
 			name: "success with pem",
-			options: []ProviderOption{
-				WithCustomPEM(validPEM, provider.KeyTypeRSA),
+			options: ProviderConfig{
+				PEM: validPEM, KeyType: provider.KeyTypeRSA,
 			},
 			wantErr:       nil,
 			wantProviders: 1,
@@ -269,10 +259,10 @@ func TestProjectApplication_AddProviders(t *testing.T) {
 		},
 		{
 			name: "error with bogus pem",
-			options: []ProviderOption{
-				WithCustomPEM("---BEGIN RACCOON KEY---\n0xTRASHCONTAINER\n---END RACCOON KEY---", provider.KeyTypeRSA),
+			options: ProviderConfig{
+				PEM: "---BEGIN RACCOON KEY---\n0xTRASHCONTAINER\n---END RACCOON KEY---", KeyType: provider.KeyTypeRSA,
 			},
-			wantErr:       ErrInvalidPemCertificate,
+			wantErr:       domainErrors.ErrInvalidPemCertificate,
 			wantProviders: 0,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
@@ -282,7 +272,7 @@ func TestProjectApplication_AddProviders(t *testing.T) {
 		},
 		{
 			name:    "no providers",
-			wantErr: ErrNoProviderSpecified,
+			wantErr: domainErrors.ErrNoProviderSpecified,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				providerRepo.ExpectedCalls = nil
@@ -290,10 +280,10 @@ func TestProjectApplication_AddProviders(t *testing.T) {
 		},
 		{
 			name: "openfort provider already exists",
-			options: []ProviderOption{
-				WithOpenfort("publishableKey"),
+			options: ProviderConfig{
+				PublishableKey: "publishableKey",
 			},
-			wantErr: ErrProviderAlreadyExists,
+			wantErr: domainErrors.ErrProviderAlreadyExists,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				providerRepo.ExpectedCalls = nil
@@ -302,10 +292,10 @@ func TestProjectApplication_AddProviders(t *testing.T) {
 		},
 		{
 			name: "custom provider already exists",
-			options: []ProviderOption{
-				WithCustomJWK("https://auth.example.com/.well-known/jwks.json"),
+			options: ProviderConfig{
+				JWK: "https://auth.example.com/.well-known/jwks.json",
 			},
-			wantErr: ErrProviderAlreadyExists,
+			wantErr: domainErrors.ErrProviderAlreadyExists,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				providerRepo.ExpectedCalls = nil
@@ -314,10 +304,10 @@ func TestProjectApplication_AddProviders(t *testing.T) {
 		},
 		{
 			name: "custom provider already exists",
-			options: []ProviderOption{
-				WithCustomPEM(validPEM, provider.KeyTypeRSA),
+			options: ProviderConfig{
+				PEM: validPEM, KeyType: provider.KeyTypeRSA,
 			},
-			wantErr: ErrProviderAlreadyExists,
+			wantErr: domainErrors.ErrProviderAlreadyExists,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				providerRepo.ExpectedCalls = nil
@@ -326,11 +316,11 @@ func TestProjectApplication_AddProviders(t *testing.T) {
 		},
 		{
 			name: "custom provider conflict config",
-			options: []ProviderOption{
-				WithCustomJWK("https://auth.example.com/.well-known/jwks.json"),
-				WithCustomPEM(validPEM, provider.KeyTypeRSA),
+			options: ProviderConfig{
+				JWK: "https://auth.example.com/.well-known/jwks.json",
+				PEM: validPEM, KeyType: provider.KeyTypeRSA,
 			},
-			wantErr: ErrJWKPemConflict,
+			wantErr: domainErrors.ErrJWKPemConflict,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				providerRepo.ExpectedCalls = nil
@@ -338,11 +328,11 @@ func TestProjectApplication_AddProviders(t *testing.T) {
 		},
 		{
 			name: "error configuring provider",
-			options: []ProviderOption{
-				WithOpenfort("publishableKey"),
-				WithCustomJWK("https://auth.example.com/.well-known/jwks.json"),
+			options: ProviderConfig{
+				PublishableKey: "publishableKey",
+				JWK:            "https://auth.example.com/.well-known/jwks.json",
 			},
-			wantErr: ErrInternal,
+			wantErr: domainErrors.ErrInternal,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				providerRepo.ExpectedCalls = nil
@@ -351,20 +341,20 @@ func TestProjectApplication_AddProviders(t *testing.T) {
 		},
 		{
 			name:    "custom JWK on the cloud metadata address",
-			options: []ProviderOption{WithCustomJWK("https://169.254.169.254/latest/meta-data")},
-			wantErr: ErrJWKURLNotAllowed,
+			options: ProviderConfig{JWK: "https://169.254.169.254/latest/meta-data"},
+			wantErr: domainErrors.ErrJWKURLNotAllowed,
 			mock:    func() { providerRepo.ExpectedCalls = nil },
 		},
 		{
 			name:    "custom JWK over plain http",
-			options: []ProviderOption{WithCustomJWK("http://auth.example.com/.well-known/jwks.json")},
-			wantErr: ErrJWKURLNotAllowed,
+			options: ProviderConfig{JWK: "http://auth.example.com/.well-known/jwks.json"},
+			wantErr: domainErrors.ErrJWKURLNotAllowed,
 			mock:    func() { providerRepo.ExpectedCalls = nil },
 		},
 		{
 			name:    "custom JWK on loopback",
-			options: []ProviderOption{WithCustomJWK("https://127.0.0.1:6443/jwks.json")},
-			wantErr: ErrJWKURLNotAllowed,
+			options: ProviderConfig{JWK: "https://127.0.0.1:6443/jwks.json"},
+			wantErr: domainErrors.ErrJWKURLNotAllowed,
 			mock:    func() { providerRepo.ExpectedCalls = nil },
 		},
 	}
@@ -373,8 +363,8 @@ func TestProjectApplication_AddProviders(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.mock()
 			ass := assert.New(t)
-			providers, err := app.AddProviders(ctx, tt.options...)
-			ass.Equal(tt.wantErr, err)
+			providers, err := app.AddProviders(ctx, tt.options)
+			ass.Equal(tt.wantErr, domainErrors.Public(err))
 			ass.Equal(tt.wantProviders, len(providers))
 		})
 	}
@@ -389,11 +379,10 @@ func TestProjectApplication_GetProviders(t *testing.T) {
 	notificationsRepo := new(notificationsmockrepo.MockNotificationsRepository)
 	userContactRepo := new(usercontactmockrepo.MockUserContactRepository)
 	projectService := projectsvc.New(projectRepo, 60*time.Second)
-	providerService := providersvc.New(providerRepo)
 	encryptionPartsRepo := new(encryptionpartsmockrepo.MockEncryptionPartsRepository)
 	encryptionFactory := encryption.NewEncryptionFactory(encryptionPartsRepo, projectRepo)
 	rateLimiter := NewRequestTracker(&TestClock{})
-	app := New(projectService, projectRepo, providerService, providerRepo, shareRepo, notificationsRepo, userContactRepo, encryptionFactory, encryptionPartsRepo, nil, nil, rateLimiter)
+	app := New(projectService, projectRepo, providerRepo, shareRepo, notificationsRepo, userContactRepo, encryptionFactory, encryptionPartsRepo, nil, nil, rateLimiter)
 	providers := []*provider.Provider{
 		{
 			ID:        "provider-id",
@@ -434,7 +423,7 @@ func TestProjectApplication_GetProviders(t *testing.T) {
 		},
 		{
 			name:    "error listing providers",
-			wantErr: ErrInternal,
+			wantErr: domainErrors.ErrInternal,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				providerRepo.ExpectedCalls = nil
@@ -449,7 +438,7 @@ func TestProjectApplication_GetProviders(t *testing.T) {
 			tt.mock()
 			ass := assert.New(t)
 			providers, err := app.GetProviders(ctx)
-			ass.Equal(tt.wantErr, err)
+			ass.Equal(tt.wantErr, domainErrors.Public(err))
 			ass.Equal(tt.wantProviders, providers)
 		})
 	}
@@ -464,11 +453,10 @@ func TestProjectApplication_GetProviderDetail(t *testing.T) {
 	notificationsRepo := new(notificationsmockrepo.MockNotificationsRepository)
 	userContactRepo := new(usercontactmockrepo.MockUserContactRepository)
 	projectService := projectsvc.New(projectRepo, 60*time.Second)
-	providerService := providersvc.New(providerRepo)
 	encryptionPartsRepo := new(encryptionpartsmockrepo.MockEncryptionPartsRepository)
 	encryptionFactory := encryption.NewEncryptionFactory(encryptionPartsRepo, projectRepo)
 	rateLimiter := NewRequestTracker(&TestClock{})
-	app := New(projectService, projectRepo, providerService, providerRepo, shareRepo, notificationsRepo, userContactRepo, encryptionFactory, encryptionPartsRepo, nil, nil, rateLimiter)
+	app := New(projectService, projectRepo, providerRepo, shareRepo, notificationsRepo, userContactRepo, encryptionFactory, encryptionPartsRepo, nil, nil, rateLimiter)
 
 	prov := &provider.Provider{
 		ID:        "provider-id",
@@ -501,7 +489,7 @@ func TestProjectApplication_GetProviderDetail(t *testing.T) {
 			name:       "provider not found",
 			providerID: "provider-id",
 			wantProv:   nil,
-			wantErr:    ErrProviderNotFound,
+			wantErr:    domainErrors.ErrProviderNotFound,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				providerRepo.ExpectedCalls = nil
@@ -512,7 +500,7 @@ func TestProjectApplication_GetProviderDetail(t *testing.T) {
 			name:       "error getting provider",
 			providerID: "provider-id",
 			wantProv:   nil,
-			wantErr:    ErrInternal,
+			wantErr:    domainErrors.ErrInternal,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				providerRepo.ExpectedCalls = nil
@@ -523,7 +511,7 @@ func TestProjectApplication_GetProviderDetail(t *testing.T) {
 			name:       "unauthorized provider",
 			providerID: "provider-id",
 			wantProv:   nil,
-			wantErr:    ErrProviderNotFound,
+			wantErr:    domainErrors.ErrProviderNotFound,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				providerRepo.ExpectedCalls = nil
@@ -537,7 +525,7 @@ func TestProjectApplication_GetProviderDetail(t *testing.T) {
 			tt.mock()
 			ass := assert.New(t)
 			prov, err := app.GetProviderDetail(ctx, tt.providerID)
-			ass.Equal(tt.wantErr, err)
+			ass.Equal(tt.wantErr, domainErrors.Public(err))
 			ass.Equal(tt.wantProv, prov)
 		})
 	}
@@ -552,11 +540,10 @@ func TestProjectApplication_UpdateProvider(t *testing.T) {
 	notificationsRepo := new(notificationsmockrepo.MockNotificationsRepository)
 	userContactRepo := new(usercontactmockrepo.MockUserContactRepository)
 	projectService := projectsvc.New(projectRepo, 60*time.Second)
-	providerService := providersvc.New(providerRepo)
 	encryptionPartsRepo := new(encryptionpartsmockrepo.MockEncryptionPartsRepository)
 	encryptionFactory := encryption.NewEncryptionFactory(encryptionPartsRepo, projectRepo)
 	rateLimiter := NewRequestTracker(&TestClock{})
-	app := New(projectService, projectRepo, providerService, providerRepo, shareRepo, notificationsRepo, userContactRepo, encryptionFactory, encryptionPartsRepo, nil, nil, rateLimiter)
+	app := New(projectService, projectRepo, providerRepo, shareRepo, notificationsRepo, userContactRepo, encryptionFactory, encryptionPartsRepo, nil, nil, rateLimiter)
 	validPEM := "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1ljaGMp9BrY6KQtUIWhw\ng2weyyF65zzNFR9VCxyxk7M/NCTvash6nJO4HwZ+/51YO6kZFr0JDdIMrMmNu/pE\na4FfvmAQJ+vDdc8LSwS7IWAp9y04MZVVFLEQzbToQ3kqkaJV5KsbKuADjm3JCXng\nkeOvuS04AeO4W2lB5BqQ+wX5TjAZ9P7xusJUd2ovk1kWVKeJDTxpAImpVhK2nLZ3\nFV/TWWVYutYFU1wmoRRyOeypTP4ZSPhKB5s6PqQuyl9KPqiWz7ESL9zAW3/yxONb\nEPc9pB8w/qXcW++g6iCYN66xH4punt7KuismzQwGysgnMyK6UnNuOJyJznPzAvB+\nQwIDAQAB\n-----END PUBLIC KEY-----\n"
 
 	openfortProvider := &provider.Provider{
@@ -582,7 +569,7 @@ func TestProjectApplication_UpdateProvider(t *testing.T) {
 	tc := []struct {
 		name       string
 		providerID string
-		options    []ProviderOption
+		options    ProviderConfig
 		wantErr    error
 		mock       func()
 	}{
@@ -597,8 +584,8 @@ func TestProjectApplication_UpdateProvider(t *testing.T) {
 				providerRepo.On("Update", mock.Anything, mock.Anything).Return(nil)
 				providerRepo.On("UpdateOpenfort", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 			},
-			options: []ProviderOption{
-				WithOpenfort("publishable-key"),
+			options: ProviderConfig{
+				PublishableKey: "publishable-key",
 			},
 		},
 		{
@@ -610,8 +597,8 @@ func TestProjectApplication_UpdateProvider(t *testing.T) {
 				providerRepo.On("Update", mock.Anything, mock.Anything).Return(nil)
 				providerRepo.On("UpdateCustom", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 			},
-			options: []ProviderOption{
-				WithCustomJWK("https://auth.example.com/.well-known/jwks.json"),
+			options: ProviderConfig{
+				JWK: "https://auth.example.com/.well-known/jwks.json",
 			},
 		},
 		{
@@ -623,14 +610,14 @@ func TestProjectApplication_UpdateProvider(t *testing.T) {
 				providerRepo.On("Update", mock.Anything, mock.Anything).Return(nil)
 				providerRepo.On("UpdateCustom", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 			},
-			options: []ProviderOption{
-				WithCustomPEM(validPEM, provider.KeyTypeRSA),
+			options: ProviderConfig{
+				PEM: validPEM, KeyType: provider.KeyTypeRSA,
 			},
 		},
 		{
 			name:       "provider not found",
 			providerID: "provider-id",
-			wantErr:    ErrProviderNotFound,
+			wantErr:    domainErrors.ErrProviderNotFound,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				providerRepo.ExpectedCalls = nil
@@ -640,7 +627,7 @@ func TestProjectApplication_UpdateProvider(t *testing.T) {
 		{
 			name:       "error getting provider",
 			providerID: "provider-id",
-			wantErr:    ErrInternal,
+			wantErr:    domainErrors.ErrInternal,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				providerRepo.ExpectedCalls = nil
@@ -650,7 +637,7 @@ func TestProjectApplication_UpdateProvider(t *testing.T) {
 		{
 			name:       "unauthorized provider",
 			providerID: "provider-id",
-			wantErr:    ErrProviderNotFound,
+			wantErr:    domainErrors.ErrProviderNotFound,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				providerRepo.ExpectedCalls = nil
@@ -660,57 +647,57 @@ func TestProjectApplication_UpdateProvider(t *testing.T) {
 		{
 			name:       "error provider mismatch",
 			providerID: "provider-id",
-			wantErr:    ErrProviderMismatch,
+			wantErr:    domainErrors.ErrProviderMismatch,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				providerRepo.ExpectedCalls = nil
 				providerRepo.On("Get", mock.Anything, mock.Anything).Return(&provider.Provider{ProjectID: "project_id", Type: provider.TypeCustom}, nil)
 			},
-			options: []ProviderOption{
-				WithOpenfort("publishable-key"),
+			options: ProviderConfig{
+				PublishableKey: "publishable-key",
 			},
 		},
 		{
 			name:    "error provider mismatch",
-			wantErr: ErrProviderMismatch,
+			wantErr: domainErrors.ErrProviderMismatch,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				providerRepo.ExpectedCalls = nil
 				providerRepo.On("Get", mock.Anything, mock.Anything).Return(&provider.Provider{ProjectID: "project_id", Type: provider.TypeOpenfort}, nil)
 			},
-			options: []ProviderOption{
-				WithCustomJWK("https://auth.example.com/.well-known/jwks.json"),
+			options: ProviderConfig{
+				JWK: "https://auth.example.com/.well-known/jwks.json",
 			},
 		},
 		{
 			name:    "error provider mismatch",
-			wantErr: ErrProviderMismatch,
+			wantErr: domainErrors.ErrProviderMismatch,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				providerRepo.ExpectedCalls = nil
 				providerRepo.On("Get", mock.Anything, mock.Anything).Return(&provider.Provider{ProjectID: "project_id", Type: provider.TypeOpenfort}, nil)
 			},
-			options: []ProviderOption{
-				WithCustomPEM("pem", provider.KeyTypeECDSA),
+			options: ProviderConfig{
+				PEM: "pem", KeyType: provider.KeyTypeECDSA,
 			},
 		},
 		{
 			name:       "error key not specified",
 			providerID: "provider-id",
-			wantErr:    ErrKeyTypeNotSpecified,
+			wantErr:    domainErrors.ErrKeyTypeNotSpecified,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				providerRepo.ExpectedCalls = nil
 				providerRepo.On("Get", mock.Anything, mock.Anything).Return(&provider.Provider{ProjectID: "project_id", Type: provider.TypeCustom, Config: &provider.CustomConfig{}}, nil)
 			},
-			options: []ProviderOption{
-				WithCustomPEM(validPEM, provider.KeyTypeUnknown),
+			options: ProviderConfig{
+				PEM: validPEM, KeyType: provider.KeyTypeUnknown,
 			},
 		},
 		{
 			name:       "error updating openfort provider",
 			providerID: "provider-id",
-			wantErr:    ErrInternal,
+			wantErr:    domainErrors.ErrInternal,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				providerRepo.ExpectedCalls = nil
@@ -718,14 +705,14 @@ func TestProjectApplication_UpdateProvider(t *testing.T) {
 				providerRepo.On("Update", mock.Anything, mock.Anything).Return(nil)
 				providerRepo.On("UpdateOpenfort", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("repository error"))
 			},
-			options: []ProviderOption{
-				WithOpenfort("publishable-key"),
+			options: ProviderConfig{
+				PublishableKey: "publishable-key",
 			},
 		},
 		{
 			name:       "error updating custom provider",
 			providerID: "provider-id",
-			wantErr:    ErrInternal,
+			wantErr:    domainErrors.ErrInternal,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				providerRepo.ExpectedCalls = nil
@@ -733,14 +720,14 @@ func TestProjectApplication_UpdateProvider(t *testing.T) {
 				providerRepo.On("Update", mock.Anything, mock.Anything).Return(nil)
 				providerRepo.On("UpdateCustom", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("repository error"))
 			},
-			options: []ProviderOption{
-				WithCustomJWK("https://auth.example.com/.well-known/jwks.json"),
+			options: ProviderConfig{
+				JWK: "https://auth.example.com/.well-known/jwks.json",
 			},
 		},
 		{
 			name:       "error updating custom provider (different key type)",
 			providerID: "provider-id",
-			wantErr:    ErrInvalidPemCertificate,
+			wantErr:    domainErrors.ErrInvalidPemCertificate,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				providerRepo.ExpectedCalls = nil
@@ -748,14 +735,14 @@ func TestProjectApplication_UpdateProvider(t *testing.T) {
 				providerRepo.On("Update", mock.Anything, mock.Anything).Return(nil)
 				providerRepo.On("UpdateCustom", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("repository error"))
 			},
-			options: []ProviderOption{
-				WithCustomPEM(validPEM, provider.KeyTypeECDSA),
+			options: ProviderConfig{
+				PEM: validPEM, KeyType: provider.KeyTypeECDSA,
 			},
 		},
 		{
 			name:       "error updating custom provider (invalid PEM)",
 			providerID: "provider-id",
-			wantErr:    ErrInvalidPemCertificate,
+			wantErr:    domainErrors.ErrInvalidPemCertificate,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				providerRepo.ExpectedCalls = nil
@@ -763,8 +750,8 @@ func TestProjectApplication_UpdateProvider(t *testing.T) {
 				providerRepo.On("Update", mock.Anything, mock.Anything).Return(nil)
 				providerRepo.On("UpdateCustom", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("repository error"))
 			},
-			options: []ProviderOption{
-				WithCustomPEM("---BEGIN RACCOON KEY---\n0xTRASHCONTAINER\n---END RACCOON KEY---\n", provider.KeyTypeRSA),
+			options: ProviderConfig{
+				PEM: "---BEGIN RACCOON KEY---\n0xTRASHCONTAINER\n---END RACCOON KEY---\n", KeyType: provider.KeyTypeRSA,
 			},
 		},
 	}
@@ -773,8 +760,8 @@ func TestProjectApplication_UpdateProvider(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.mock()
 			ass := assert.New(t)
-			err := app.UpdateProvider(ctx, tt.providerID, tt.options...)
-			ass.Equal(tt.wantErr, err)
+			err := app.UpdateProvider(ctx, tt.providerID, tt.options)
+			ass.Equal(tt.wantErr, domainErrors.Public(err))
 		})
 	}
 }
@@ -788,11 +775,10 @@ func TestProjectApplication_RemoveProvider(t *testing.T) {
 	notificationsRepo := new(notificationsmockrepo.MockNotificationsRepository)
 	userContactRepo := new(usercontactmockrepo.MockUserContactRepository)
 	projectService := projectsvc.New(projectRepo, 60*time.Second)
-	providerService := providersvc.New(providerRepo)
 	encryptionPartsRepo := new(encryptionpartsmockrepo.MockEncryptionPartsRepository)
 	encryptionFactory := encryption.NewEncryptionFactory(encryptionPartsRepo, projectRepo)
 	rateLimiter := NewRequestTracker(&TestClock{})
-	app := New(projectService, projectRepo, providerService, providerRepo, shareRepo, notificationsRepo, userContactRepo, encryptionFactory, encryptionPartsRepo, nil, nil, rateLimiter)
+	app := New(projectService, projectRepo, providerRepo, shareRepo, notificationsRepo, userContactRepo, encryptionFactory, encryptionPartsRepo, nil, nil, rateLimiter)
 
 	openfortProvider := &provider.Provider{
 		ID:        "provider-id",
@@ -824,7 +810,7 @@ func TestProjectApplication_RemoveProvider(t *testing.T) {
 		{
 			name:       "provider not found",
 			providerID: "provider-id",
-			wantErr:    ErrProviderNotFound,
+			wantErr:    domainErrors.ErrProviderNotFound,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				providerRepo.ExpectedCalls = nil
@@ -834,7 +820,7 @@ func TestProjectApplication_RemoveProvider(t *testing.T) {
 		{
 			name:       "error getting provider",
 			providerID: "provider-id",
-			wantErr:    ErrInternal,
+			wantErr:    domainErrors.ErrInternal,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				providerRepo.ExpectedCalls = nil
@@ -844,7 +830,7 @@ func TestProjectApplication_RemoveProvider(t *testing.T) {
 		{
 			name:       "unauthorized provider",
 			providerID: "provider-id",
-			wantErr:    ErrProviderNotFound,
+			wantErr:    domainErrors.ErrProviderNotFound,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				providerRepo.ExpectedCalls = nil
@@ -854,7 +840,7 @@ func TestProjectApplication_RemoveProvider(t *testing.T) {
 		{
 			name:       "error deleting provider",
 			providerID: "provider-id",
-			wantErr:    ErrInternal,
+			wantErr:    domainErrors.ErrInternal,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				providerRepo.ExpectedCalls = nil
@@ -869,7 +855,7 @@ func TestProjectApplication_RemoveProvider(t *testing.T) {
 			tt.mock()
 			ass := assert.New(t)
 			err := app.RemoveProvider(ctx, tt.providerID)
-			ass.Equal(tt.wantErr, err)
+			ass.Equal(tt.wantErr, domainErrors.Public(err))
 		})
 	}
 }
@@ -883,19 +869,17 @@ func TestProjectApplication_EncryptProjectShares(t *testing.T) {
 	notificationsRepo := new(notificationsmockrepo.MockNotificationsRepository)
 	userContactRepo := new(usercontactmockrepo.MockUserContactRepository)
 	projectService := projectsvc.New(projectRepo, 60*time.Second)
-	providerService := providersvc.New(providerRepo)
 	encryptionPartsRepo := new(encryptionpartsmockrepo.MockEncryptionPartsRepository)
 	encryptionFactory := encryption.NewEncryptionFactory(encryptionPartsRepo, projectRepo)
 	rateLimiter := NewRequestTracker(&TestClock{})
-	app := New(projectService, projectRepo, providerService, providerRepo, shareRepo, notificationsRepo, userContactRepo, encryptionFactory, encryptionPartsRepo, nil, nil, rateLimiter)
+	app := New(projectService, projectRepo, providerRepo, shareRepo, notificationsRepo, userContactRepo, encryptionFactory, encryptionPartsRepo, nil, nil, rateLimiter)
 
 	key, err := random.GenerateRandomString(32)
 	if err != nil {
 		t.Fatalf("%s", key)
 	}
 
-	reconstructor := encryptionFactory.CreateReconstructionStrategy()
-	storedPart, projectPart, err := reconstructor.Split(key)
+	storedPart, projectPart, err := project.SplitKey(key)
 	if err != nil {
 		t.Fatalf("failed to generate encryption key: %v", err)
 	}
@@ -954,7 +938,7 @@ func TestProjectApplication_EncryptProjectShares(t *testing.T) {
 				projectRepo.On("GetEncryptionKey", mock.Anything, mock.Anything).Return(nil, domainErrors.ErrEncryptionPartNotFound)
 				projectRepo.On("HasSuccessfulMigration", mock.Anything, mock.Anything).Return(true, nil)
 			},
-			wantErr: ErrEncryptionNotConfigured,
+			wantErr: domainErrors.ErrEncryptionPartNotFound,
 		},
 		{
 			name:         "error getting encryption part",
@@ -964,7 +948,7 @@ func TestProjectApplication_EncryptProjectShares(t *testing.T) {
 				projectRepo.On("GetEncryptionKey", mock.Anything, mock.Anything).Return(nil, errors.New("repository error"))
 				projectRepo.On("HasSuccessfulMigration", mock.Anything, mock.Anything).Return(true, nil)
 			},
-			wantErr: ErrInternal,
+			wantErr: domainErrors.ErrInternal,
 		},
 		{
 			name:         "error reconstructing encryption key",
@@ -974,7 +958,7 @@ func TestProjectApplication_EncryptProjectShares(t *testing.T) {
 				projectRepo.On("GetEncryptionKey", mock.Anything, mock.Anything).Return(&project.EncryptionKey{Part: project.StoredPart("invalid")}, nil)
 				projectRepo.On("HasSuccessfulMigration", mock.Anything, mock.Anything).Return(true, nil)
 			},
-			wantErr: ErrInvalidEncryptionPart,
+			wantErr: domainErrors.ErrInvalidEncryptionPart,
 		},
 		{
 			name:         "error listing shares",
@@ -986,7 +970,7 @@ func TestProjectApplication_EncryptProjectShares(t *testing.T) {
 				shareRepo.On("ListProjectIDAndEntropy", mock.Anything, mock.Anything, mock.Anything).Return(nil, errors.New("repository error"))
 				projectRepo.On("HasSuccessfulMigration", mock.Anything, mock.Anything).Return(true, nil)
 			},
-			wantErr: ErrInternal,
+			wantErr: domainErrors.ErrInternal,
 		},
 		{
 			name:         "error updating share",
@@ -999,7 +983,7 @@ func TestProjectApplication_EncryptProjectShares(t *testing.T) {
 				shareRepo.On("UpdateProjectEncryption", mock.Anything, "share_id", "secret", mock.Anything, mock.Anything).Return(errors.New("repository error"))
 				projectRepo.On("HasSuccessfulMigration", mock.Anything, mock.Anything).Return(true, nil)
 			},
-			wantErr: ErrInternal,
+			wantErr: domainErrors.ErrInternal,
 		},
 	}
 
@@ -1008,7 +992,7 @@ func TestProjectApplication_EncryptProjectShares(t *testing.T) {
 			tt.mock()
 			ass := assert.New(t)
 			err := app.EncryptProjectShares(ctx, tt.externalPart)
-			ass.Equal(tt.wantErr, err)
+			ass.Equal(tt.wantErr, domainErrors.Public(err))
 		})
 	}
 }
@@ -1022,11 +1006,10 @@ func TestProjectApplication_RegisterEncryptionKey(t *testing.T) {
 	notificationsRepo := new(notificationsmockrepo.MockNotificationsRepository)
 	userContactRepo := new(usercontactmockrepo.MockUserContactRepository)
 	projectService := projectsvc.New(projectRepo, 60*time.Second)
-	providerService := providersvc.New(providerRepo)
 	encryptionPartsRepo := new(encryptionpartsmockrepo.MockEncryptionPartsRepository)
 	encryptionFactory := encryption.NewEncryptionFactory(encryptionPartsRepo, projectRepo)
 	rateLimiter := NewRequestTracker(&TestClock{})
-	app := New(projectService, projectRepo, providerService, providerRepo, shareRepo, notificationsRepo, userContactRepo, encryptionFactory, encryptionPartsRepo, nil, nil, rateLimiter)
+	app := New(projectService, projectRepo, providerRepo, shareRepo, notificationsRepo, userContactRepo, encryptionFactory, encryptionPartsRepo, nil, nil, rateLimiter)
 
 	tc := []struct {
 		name    string
@@ -1047,11 +1030,11 @@ func TestProjectApplication_RegisterEncryptionKey(t *testing.T) {
 				projectRepo.ExpectedCalls = nil
 				projectRepo.On("SetEncryptionKey", mock.Anything, "project_id", mock.Anything, mock.Anything).Return(domainErrors.ErrEncryptionPartAlreadyExists)
 			},
-			wantErr: ErrEncryptionPartAlreadyExists,
+			wantErr: domainErrors.ErrEncryptionPartAlreadyExists,
 		},
 		{
 			name:    "error setting encryption part",
-			wantErr: ErrInternal,
+			wantErr: domainErrors.ErrInternal,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				projectRepo.On("SetEncryptionKey", mock.Anything, "project_id", mock.Anything, mock.Anything).Return(errors.New("repository error"))
@@ -1064,7 +1047,7 @@ func TestProjectApplication_RegisterEncryptionKey(t *testing.T) {
 			tt.mock()
 			ass := assert.New(t)
 			_, err := app.RegisterEncryptionKey(ctx)
-			ass.Equal(tt.wantErr, err)
+			ass.Equal(tt.wantErr, domainErrors.Public(err))
 		})
 	}
 }
@@ -1078,11 +1061,10 @@ func TestProjectApplication_RegisterEncryptionSession(t *testing.T) {
 	notificationsRepo := new(notificationsmockrepo.MockNotificationsRepository)
 	userContactRepo := new(usercontactmockrepo.MockUserContactRepository)
 	projectService := projectsvc.New(projectRepo, 60*time.Second)
-	providerService := providersvc.New(providerRepo)
 	encryptionPartsRepo := new(encryptionpartsmockrepo.MockEncryptionPartsRepository)
 	encryptionFactory := encryption.NewEncryptionFactory(encryptionPartsRepo, projectRepo)
 	rateLimiter := NewRequestTracker(&TestClock{})
-	app := New(projectService, projectRepo, providerService, providerRepo, shareRepo, notificationsRepo, userContactRepo, encryptionFactory, encryptionPartsRepo, nil, nil, rateLimiter)
+	app := New(projectService, projectRepo, providerRepo, shareRepo, notificationsRepo, userContactRepo, encryptionFactory, encryptionPartsRepo, nil, nil, rateLimiter)
 
 	tc := []struct {
 		name    string
@@ -1101,7 +1083,7 @@ func TestProjectApplication_RegisterEncryptionSession(t *testing.T) {
 		},
 		{
 			name:    "error setting encryption session",
-			wantErr: ErrInternal,
+			wantErr: domainErrors.ErrInternal,
 			mock: func() {
 				encryptionPartsRepo.ExpectedCalls = nil
 				encryptionPartsRepo.On("Set", mock.Anything, mock.Anything, mock.Anything).Return(errors.New("repository error"))
@@ -1114,7 +1096,7 @@ func TestProjectApplication_RegisterEncryptionSession(t *testing.T) {
 			tt.mock()
 			ass := assert.New(t)
 			_, err := app.RegisterEncryptionSession(ctx, "encryptionPart", "irrelevant", nil, "")
-			ass.Equal(tt.wantErr, err)
+			ass.Equal(tt.wantErr, domainErrors.Public(err))
 		})
 	}
 }
@@ -1128,11 +1110,10 @@ func TestProjectApplication_Enable2FA(t *testing.T) {
 	notificationsRepo := new(notificationsmockrepo.MockNotificationsRepository)
 	userContactRepo := new(usercontactmockrepo.MockUserContactRepository)
 	projectService := projectsvc.New(projectRepo, 60*time.Second)
-	providerService := providersvc.New(providerRepo)
 	encryptionPartsRepo := new(encryptionpartsmockrepo.MockEncryptionPartsRepository)
 	encryptionFactory := encryption.NewEncryptionFactory(encryptionPartsRepo, projectRepo)
 	rateLimiter := NewRequestTracker(&TestClock{})
-	app := New(projectService, projectRepo, providerService, providerRepo, shareRepo, notificationsRepo, userContactRepo, encryptionFactory, encryptionPartsRepo, nil, nil, rateLimiter)
+	app := New(projectService, projectRepo, providerRepo, shareRepo, notificationsRepo, userContactRepo, encryptionFactory, encryptionPartsRepo, nil, nil, rateLimiter)
 
 	tc := []struct {
 		name    string
@@ -1150,7 +1131,7 @@ func TestProjectApplication_Enable2FA(t *testing.T) {
 		},
 		{
 			name:    "2FA already enabled",
-			wantErr: ErrProject2FAAlreadyEnabled,
+			wantErr: domainErrors.ErrProject2FAAlreadyEnabled,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				projectRepo.On("Get", mock.Anything, "project_id").Return(&project.Project{ID: "project_id", Enable2FA: true}, nil)
@@ -1158,7 +1139,7 @@ func TestProjectApplication_Enable2FA(t *testing.T) {
 		},
 		{
 			name:    "project not found",
-			wantErr: ErrProjectNotFound,
+			wantErr: domainErrors.ErrProjectNotFound,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				projectRepo.On("Get", mock.Anything, "project_id").Return(nil, domainErrors.ErrProjectNotFound)
@@ -1166,7 +1147,7 @@ func TestProjectApplication_Enable2FA(t *testing.T) {
 		},
 		{
 			name:    "error getting project",
-			wantErr: ErrInternal,
+			wantErr: domainErrors.ErrInternal,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				projectRepo.On("Get", mock.Anything, "project_id").Return(nil, errors.New("repository error"))
@@ -1174,7 +1155,7 @@ func TestProjectApplication_Enable2FA(t *testing.T) {
 		},
 		{
 			name:    "error updating 2FA",
-			wantErr: ErrInternal,
+			wantErr: domainErrors.ErrInternal,
 			mock: func() {
 				projectRepo.ExpectedCalls = nil
 				projectRepo.On("Get", mock.Anything, "project_id").Return(&project.Project{ID: "project_id", Enable2FA: false}, nil)
@@ -1188,7 +1169,18 @@ func TestProjectApplication_Enable2FA(t *testing.T) {
 			tt.mock()
 			ass := assert.New(t)
 			err := app.Enable2FA(ctx)
-			ass.Equal(tt.wantErr, err)
+			ass.Equal(tt.wantErr, domainErrors.Public(err))
 		})
+	}
+}
+
+// A key type describes a PEM. Sent with a JWK URL it is not stored, whatever
+// it says.
+func TestProviderConfig_KeyTypeOnlyWithPEM(t *testing.T) {
+	if got := (ProviderConfig{JWK: "https://auth.example.com/jwks.json", KeyType: "garbage"}).custom().KeyType; got != provider.KeyTypeUnknown {
+		t.Errorf("JWK provider stores key type %q", got)
+	}
+	if got := (ProviderConfig{PEM: "pem", KeyType: provider.KeyTypeRSA}).custom().KeyType; got != provider.KeyTypeRSA {
+		t.Errorf("PEM provider stores key type %q, want rsa", got)
 	}
 }

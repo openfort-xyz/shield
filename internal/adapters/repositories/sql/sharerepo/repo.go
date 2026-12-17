@@ -2,7 +2,6 @@ package sharerepo
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 
 	domainErrors "github.com/openfort-xyz/shield/internal/core/domain/errors"
@@ -20,10 +19,7 @@ import (
 type repository struct {
 	db     *sql.Client
 	logger *slog.Logger
-	parser *parser
 }
-
-var _ repositories.ShareRepository = (*repository)(nil)
 
 const normalizedReference = "COALESCE(NULLIF(shld_shares.reference, ''), '" + share.DefaultReference + "')"
 const oldestShareFirst = "shld_shares.created_at ASC NULLS LAST, shld_shares.id ASC"
@@ -36,22 +32,64 @@ func shareReference(reference *string) string {
 }
 
 func New(db *sql.Client) repositories.ShareRepository {
-	return &repository{
-		db:     db,
-		logger: logger.New("share_repository"),
-		parser: newParser(),
+	return &repository{db: db, logger: logger.New("share_repository")}
+}
+
+func (s *Share) toDomain() *share.Share {
+	shr := &share.Share{
+		ID:         s.ID,
+		Secret:     s.Data,
+		Entropy:    s.Entropy,
+		KeychainID: s.KeyChainID,
+		Reference:  s.Reference,
+		EncryptionParameters: share.EncryptionParameters{
+			Salt: s.Salt, Iterations: s.Iterations, Length: s.Length, Digest: s.Digest,
+		}.OrNil(),
+		ShareStorageMethodID: s.ShareStorageMethodID,
 	}
+	if s.UserID != nil {
+		shr.UserID = *s.UserID
+	}
+	if s.Entropy == share.EntropyPasskey && s.PasskeyReference != nil {
+		shr.PasskeyReference = &share.PasskeyReference{
+			PasskeyID:  s.PasskeyReference.PasskeyID,
+			PasskeyEnv: share.ParsePasskeyEnv(s.PasskeyReference.PasskeyEnv),
+		}
+	}
+	return shr
+}
+
+func toDatabase(s *share.Share) *Share {
+	shr := &Share{
+		ID:                   s.ID,
+		Data:                 s.Secret,
+		KeyChainID:           s.KeychainID,
+		Reference:            s.Reference,
+		ShareStorageMethodID: s.ShareStorageMethodID,
+		Entropy:              s.Entropy,
+	}
+	if s.UserID != "" {
+		shr.UserID = &s.UserID
+	}
+	if p := s.EncryptionParameters; p != nil {
+		shr.Salt, shr.Iterations, shr.Length, shr.Digest = p.Salt, p.Iterations, p.Length, p.Digest
+	}
+	if s.Entropy == share.EntropyPasskey && s.PasskeyReference != nil {
+		shr.PasskeyReference = &PasskeyReference{
+			PasskeyID:      s.PasskeyReference.PasskeyID,
+			PasskeyEnv:     s.PasskeyReference.PasskeyEnv.Format(),
+			ShareReference: s.ID,
+		}
+	}
+	return shr
 }
 
 func (r *repository) Create(ctx context.Context, shr *share.Share) error {
-	r.logger.InfoContext(ctx, "creating share")
-
 	if shr.ID == "" {
 		shr.ID = uuid.NewString()
 	}
-
-	dbShr := r.parser.toDatabase(shr)
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	dbShr := toDatabase(shr)
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := checkGuard(tx, shr.EncryptionGuard); err != nil {
 			return err
 		}
@@ -73,64 +111,47 @@ func (r *repository) Create(ctx context.Context, shr *share.Share) error {
 		}
 		return tx.Create(dbShr).Error
 	})
-	if err != nil {
-		r.logError(ctx, "error creating share", err)
-		return err
-	}
+}
 
-	return nil
+// oldest returns the first share of query, which holds the owner's filters.
+func oldest(query *gorm.DB) (*share.Share, error) {
+	dbShr := &Share{}
+	if err := query.Joins("PasskeyReference").Order(oldestShareFirst).First(dbShr).Error; err != nil {
+		return nil, sql.OrNotFound(err, domainErrors.ErrShareNotFound)
+	}
+	return dbShr.toDomain(), nil
 }
 
 func (r *repository) sharesForKeychain(ctx context.Context, keychainID string) *gorm.DB {
-	return r.db.WithContext(ctx).Joins("PasskeyReference").
+	return r.db.WithContext(ctx).
 		Joins("JOIN shld_keychains ON shld_keychains.id = shld_shares.keychain_id AND shld_keychains.user_id = shld_shares.user_id").
-		Where("shld_shares.keychain_id = ? AND shld_keychains.deleted_at IS NULL", keychainID).
-		Order(oldestShareFirst)
+		Where("shld_shares.keychain_id = ? AND shld_keychains.deleted_at IS NULL", keychainID)
 }
 
+// ListByKeychainID returns the oldest share of each reference in the keychain.
 func (r *repository) ListByKeychainID(ctx context.Context, keychainID string) ([]*share.Share, error) {
-	r.logger.InfoContext(ctx, "listing shares", slog.String("keychain_id", keychainID))
-
 	var dbShares []*Share
-	err := r.sharesForKeychain(ctx, keychainID).Find(&dbShares).Error
+	err := r.sharesForKeychain(ctx, keychainID).Joins("PasskeyReference").Order(oldestShareFirst).Find(&dbShares).Error
 	if err != nil {
-		r.logger.ErrorContext(ctx, "error listing shares", logger.Error(err))
 		return nil, err
 	}
 
 	var shares []*share.Share
 	seen := make(map[string]bool, len(dbShares))
 	for _, dbShr := range dbShares {
-		ref := shareReference(dbShr.Reference)
-		if seen[ref] {
-			continue
+		if ref := shareReference(dbShr.Reference); !seen[ref] {
+			seen[ref] = true
+			shares = append(shares, dbShr.toDomain())
 		}
-		seen[ref] = true
-		shares = append(shares, r.parser.toDomain(dbShr))
 	}
-
 	return shares, nil
 }
 
 func (r *repository) GetByReferenceAndKeychain(ctx context.Context, reference, keychainID string) (*share.Share, error) {
-	r.logger.InfoContext(ctx, "getting share", slog.String("reference", reference))
-
-	dbShr := &Share{}
-	err := r.sharesForKeychain(ctx, keychainID).Where(normalizedReference+" = ?", shareReference(&reference)).First(dbShr).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, domainErrors.ErrShareNotFound
-		}
-		r.logger.ErrorContext(ctx, "error getting share", logger.Error(err))
-		return nil, err
-	}
-
-	return r.parser.toDomain(dbShr), nil
+	return oldest(r.sharesForKeychain(ctx, keychainID).Where(normalizedReference+" = ?", shareReference(&reference)))
 }
 
 func (r *repository) GetByReferenceAndProjectID(ctx context.Context, reference, projectID string) (*share.Share, error) {
-	r.logger.InfoContext(ctx, "getting share by reference and project", slog.String("reference", reference), slog.String("project_id", projectID))
-
 	// A project-wide reference is ambiguous when different users own it.
 	var owners []string
 	err := r.db.WithContext(ctx).Model(&Share{}).
@@ -138,267 +159,133 @@ func (r *repository) GetByReferenceAndProjectID(ctx context.Context, reference, 
 		Where(normalizedReference+" = ? AND shld_users.project_id = ?", shareReference(&reference), projectID).
 		Distinct("shld_shares.user_id").Limit(2).Pluck("shld_shares.user_id", &owners).Error
 	if err != nil {
-		r.logger.ErrorContext(ctx, "error getting share by reference and project", logger.Error(err))
 		return nil, err
 	}
-	if len(owners) == 0 {
+	switch len(owners) {
+	case 0:
 		return nil, domainErrors.ErrShareNotFound
-	}
-	if len(owners) > 1 {
+	case 1:
+		return r.GetByReferenceForProjectAndUserID(ctx, reference, projectID, owners[0])
+	default:
 		return nil, domainErrors.ErrAmbiguousShareReference
 	}
-	return r.GetByReferenceForProjectAndUserID(ctx, reference, projectID, owners[0])
 }
 
 func (r *repository) GetByReferenceForProjectAndUserID(ctx context.Context, reference, projectID, userID string) (*share.Share, error) {
-	r.logger.InfoContext(ctx, "getting share by reference for user", slog.String("reference", reference), slog.String("project_id", projectID))
-
-	dbShr := &Share{}
-	err := r.db.Joins("PasskeyReference").
+	return oldest(r.db.WithContext(ctx).
 		Joins("JOIN shld_users ON shld_shares.user_id = shld_users.id").
-		Where(normalizedReference+" = ? AND shld_users.project_id = ? AND shld_shares.user_id = ?", shareReference(&reference), projectID, userID).
-		Where("shld_shares.deleted_at IS NULL").
-		Order(oldestShareFirst).
-		First(dbShr).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, domainErrors.ErrShareNotFound
-		}
-		r.logger.ErrorContext(ctx, "error getting share by reference for user", logger.Error(err))
-		return nil, err
-	}
-
-	return r.parser.toDomain(dbShr), nil
+		Where(normalizedReference+" = ? AND shld_users.project_id = ? AND shld_shares.user_id = ?", shareReference(&reference), projectID, userID))
 }
 
 func (r *repository) GetByUserID(ctx context.Context, userID string) (*share.Share, error) {
-	r.logger.InfoContext(ctx, "getting share", slog.String("user_id", userID))
-
-	dbShr := &Share{}
-	err := r.db.Joins("PasskeyReference").Where("user_id = ? AND keychain_id is NULL", userID).Order(oldestShareFirst).First(dbShr).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, domainErrors.ErrShareNotFound
-		}
-		r.logger.ErrorContext(ctx, "error getting share", logger.Error(err))
-		return nil, err
-	}
-
-	return r.parser.toDomain(dbShr), nil
+	return oldest(r.db.WithContext(ctx).Where("shld_shares.user_id = ? AND shld_shares.keychain_id IS NULL", userID))
 }
 
 func (r *repository) Delete(ctx context.Context, shareID string) error {
-	r.logger.InfoContext(ctx, "deleting share", slog.String("id", shareID))
-
-	err := r.db.Where("id = ?", shareID).Delete(&Share{}).Error
-	if err != nil {
-		r.logger.ErrorContext(ctx, "error deleting share", logger.Error(err))
-		return err
-	}
-
-	return nil
+	return r.db.WithContext(ctx).Where("id = ?", shareID).Delete(&Share{}).Error
 }
 
 func (r *repository) ListProjectIDAndEntropy(ctx context.Context, projectID string, entropy share.Entropy) ([]*share.Share, error) {
-	r.logger.InfoContext(ctx, "listing shares", slog.String("project_id", projectID))
-
 	var dbShares []*Share
-	err := r.db.Joins("PasskeyReference").Joins("JOIN shld_users ON shld_shares.user_id = shld_users.id").
-		Joins("JOIN shld_projects ON shld_users.project_id = shld_projects.id").
-		Where("shld_projects.id = ?", projectID).
-		Where("shld_shares.entropy = ?", r.parser.mapDomainEntropy[entropy]).
+	err := r.db.WithContext(ctx).Joins("PasskeyReference").
+		Joins("JOIN shld_users ON shld_shares.user_id = shld_users.id").
+		Where("shld_users.project_id = ? AND shld_shares.entropy = ?", projectID, entropy).
 		Find(&dbShares).Error
 	if err != nil {
-		r.logger.ErrorContext(ctx, "error listing shares", logger.Error(err))
 		return nil, err
 	}
-
-	var shares []*share.Share
-	for _, dbShr := range dbShares {
-		shares = append(shares, r.parser.toDomain(dbShr))
+	shares := make([]*share.Share, len(dbShares))
+	for i, dbShr := range dbShares {
+		shares[i] = dbShr.toDomain()
 	}
-
 	return shares, nil
 }
 
 func (r *repository) UpdateProjectEncryption(ctx context.Context, shareID, plain, encrypted string, guard *share.EncryptionGuard) error {
-	r.logger.InfoContext(ctx, "updating share", slog.String("id", shareID))
-
-	err := r.underGuard(ctx, guard, func(tx *gorm.DB) error {
-		res := tx.Model(&Share{}).Where("id = ? AND entropy = ? AND data = ?", shareID, EntropyNone, plain).
-			Updates(map[string]any{"data": encrypted, "entropy": EntropyProject})
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := checkGuard(tx, guard); err != nil {
+			return err
+		}
+		res := tx.Model(&Share{}).Where("id = ? AND entropy = ? AND data = ?", shareID, share.EntropyNone, plain).
+			Updates(map[string]any{"data": encrypted, "entropy": share.EntropyProject})
 		if res.Error == nil && res.RowsAffected == 0 {
 			r.logger.WarnContext(ctx, "share changed since it was read; left as is", slog.String("id", shareID))
 		}
 		return res.Error
 	})
-	if err != nil {
-		r.logError(ctx, "error updating share", err)
-		return err
-	}
-
-	return nil
 }
 
-// Intentionally left out of ShareRepository interface
-// since usage is only internal
-func updatePasskeyReference(db *gorm.DB, passkeyReference *PasskeyReference) error {
-	if passkeyReference != nil {
-		// WHERE clause is necessary for GORM >= v2 (it won't figure out which field to change even if PK is provided otherwise)
-		return db.Model(&PasskeyReference{}).Where("share_reference = ?", passkeyReference.ShareReference).Save(passkeyReference).Error
-	}
-	return nil
-}
-
-// Intentionally left out of ShareRepository interface
-// since usage is only internal
-func updateShare(db *gorm.DB, dbShr *Share) error {
-	err := updatePasskeyReference(db, dbShr.PasskeyReference)
-
-	if err != nil {
-		return err
-	}
-
-	return db.
-		Session(&gorm.Session{FullSaveAssociations: true}).
-		Model(&Share{}).
-		Where("id = ?", dbShr.ID).
-		Updates(dbShr).Error
-}
-
+// Update writes the share's non-empty fields.
 func (r *repository) Update(ctx context.Context, shr *share.Share) error {
-	r.logger.InfoContext(ctx, "updating share", slog.String("id", shr.ID))
-
-	dbShr := r.parser.toDatabase(shr)
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	dbShr := toDatabase(shr)
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := checkGuard(tx, shr.EncryptionGuard); err != nil {
 			return err
 		}
 		if state := shr.ExpectedUpdate; state != nil {
 			var current Share
 			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").
-				Where("id = ? AND entropy = ? AND data = ?", dbShr.ID, r.parser.mapDomainEntropy[state.Entropy], state.Secret).
+				Where("id = ? AND entropy = ? AND data = ?", dbShr.ID, state.Entropy, state.Secret).
 				Take(&current).Error
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return domainErrors.ErrShareChanged
+			if err != nil {
+				return sql.OrNotFound(err, domainErrors.ErrShareChanged)
 			}
+		}
+		if ref := dbShr.PasskeyReference; ref != nil {
+			// WHERE clause is necessary for GORM >= v2 (it won't figure out which field to change even if PK is provided otherwise)
+			err := tx.Model(&PasskeyReference{}).Where("share_reference = ?", ref.ShareReference).Save(ref).Error
 			if err != nil {
 				return err
 			}
 		}
-		return updateShare(tx, dbShr)
+		return tx.Session(&gorm.Session{FullSaveAssociations: true}).
+			Model(&Share{}).Where("id = ?", dbShr.ID).Updates(dbShr).Error
 	})
-	if err != nil {
-		r.logError(ctx, "error updating share", err)
-		return err
-	}
-
-	return nil
 }
 
 func (r *repository) GetShareStorageMethods(ctx context.Context) ([]*share.StorageMethod, error) {
-	r.logger.InfoContext(ctx, "getting share storage methods")
-
-	var dbMethods []ShareStorageMethod
-	err := r.db.Find(&dbMethods).Error
-	if err != nil {
-		r.logger.ErrorContext(ctx, "error getting share storage methods", logger.Error(err))
-		return nil, err
-	}
-
 	var methods []*share.StorageMethod
-	for _, dbMethod := range dbMethods {
-		methods = append(methods, r.parser.toDomainShareStorageMethod(&dbMethod))
-	}
-
-	return methods, nil
+	err := r.db.WithContext(ctx).Model(&ShareStorageMethod{}).Find(&methods).Error
+	return methods, err
 }
 
 func (r *repository) GetSharesEncryptionForProjectAndReferences(ctx context.Context, projectID string, references []string) (map[string]share.RecoveryInfo, error) {
-	if len(references) == 0 {
-		return map[string]share.RecoveryInfo{}, nil
-	}
-
-	var queryResult []InfoByReference
-	err := r.db.Table("shld_shares").
-		Select("shld_shares.reference AS reference, shld_shares.entropy AS entropy, shld_passkey_references.passkey_id AS passkey_id, shld_passkey_references.passkey_env AS passkey_env").
-		Joins("LEFT JOIN shld_passkey_references ON shld_shares.id = shld_passkey_references.share_reference").
-		Joins("JOIN shld_users ON shld_shares.user_id = shld_users.id").
-		Where("shld_shares.reference IN ?", references).
-		Where("shld_users.project_id = ?", projectID).
-		Where("shld_shares.deleted_at IS NULL").
-		Find(&queryResult).Error
-
-	if err != nil {
-		r.logger.ErrorContext(ctx, "error getting encryption methods from references", logger.Error(err))
-		return nil, err
-	}
-
-	result := map[string]share.RecoveryInfo{}
-
-	for _, row := range queryResult {
-		result[row.Reference] = share.RecoveryInfo{
-			Entropy:    r.parser.mapEntropyDomain[row.Entropy],
-			PasskeyID:  row.PasskeyID,
-			PasskeyEnv: row.PasskeyEnv,
-		}
-	}
-
-	return result, nil
+	return r.recoveryInfo(ctx, references, "shld_shares.reference", r.db.Where("shld_users.project_id = ?", projectID))
 }
 
 func (r *repository) GetSharesEncryptionForProjectAndExternalUserIDs(ctx context.Context, projectID string, userIDs []string, reference *string) (map[string]share.RecoveryInfo, error) {
-	if len(userIDs) == 0 {
-		return map[string]share.RecoveryInfo{}, nil
-	}
-
-	var queryResult []InfoByUserID
-	req := r.db.Table("shld_shares").
-		Select("shld_external_users.external_user_id AS user_id, shld_shares.entropy AS entropy, shld_passkey_references.passkey_id AS passkey_id, shld_passkey_references.passkey_env AS passkey_env").
-		Joins("LEFT JOIN shld_passkey_references ON shld_shares.id = shld_passkey_references.share_reference").
-		Joins("JOIN shld_users ON shld_shares.user_id = shld_users.id").
-		Joins("JOIN shld_external_users ON shld_external_users.user_id = shld_users.id").
-		Where("shld_external_users.external_user_id IN ?", userIDs).
-		Where("shld_users.project_id = ?", projectID).
-		Where("shld_shares.deleted_at IS NULL").
-		Limit(len(userIDs)) // Prevent misuse: non-legacy users might have multiple accounts
-
+	filter := r.db.Where("shld_users.project_id = ?", projectID)
 	if reference != nil {
-		req = req.Where("shld_shares.reference = ?", *reference)
+		filter = filter.Where("shld_shares.reference = ?", *reference)
 	}
-
-	err := req.Find(&queryResult).Error
-
-	if err != nil {
-		r.logger.ErrorContext(ctx, "error getting encryption methods from users", logger.Error(err))
-		return nil, err
-	}
-
-	result := map[string]share.RecoveryInfo{}
-
-	for _, row := range queryResult {
-		result[row.UserID] = share.RecoveryInfo{
-			Entropy:    r.parser.mapEntropyDomain[row.Entropy],
-			PasskeyID:  row.PasskeyID,
-			PasskeyEnv: row.PasskeyEnv,
-		}
-	}
-
-	return result, nil
+	return r.recoveryInfo(ctx, userIDs, "shld_external_users.external_user_id", filter)
 }
 
-// underGuard runs fn, and when guard is set runs it in a transaction that
-// first passes checkGuard.
-func (r *repository) underGuard(ctx context.Context, guard *share.EncryptionGuard, fn func(tx *gorm.DB) error) error {
-	if guard == nil {
-		return fn(r.db.DB)
+// recoveryInfo returns how the oldest share of each key can be recovered,
+// where column holds the key. One row per key, whatever the number of shares:
+// many users of a project can share a reference such as "default".
+func (r *repository) recoveryInfo(ctx context.Context, keys []string, column string, filter *gorm.DB) (map[string]share.RecoveryInfo, error) {
+	info := make(map[string]share.RecoveryInfo, len(keys))
+	if len(keys) == 0 {
+		return info, nil
 	}
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := checkGuard(tx, guard); err != nil {
-			return err
-		}
-		return fn(tx)
-	})
+	query := r.db.WithContext(ctx).Table("shld_shares").
+		Select("DISTINCT ON (" + column + ") " + column + " AS key, shld_shares.entropy, p.passkey_id, p.passkey_env").
+		Joins("LEFT JOIN shld_passkey_references p ON shld_shares.id = p.share_reference").
+		Joins("JOIN shld_users ON shld_shares.user_id = shld_users.id")
+	if column != "shld_shares.reference" {
+		query = query.Joins("JOIN shld_external_users ON shld_external_users.user_id = shld_users.id")
+	}
+	var rows []struct {
+		Key string
+		share.RecoveryInfo
+	}
+	err := query.Where(filter).Where(column+" IN ? AND shld_shares.deleted_at IS NULL", keys).
+		Order(column + ", " + oldestShareFirst).Find(&rows).Error
+	for _, row := range rows {
+		info[row.Key] = row.RecoveryInfo
+	}
+	return info, err
 }
 
 // checkGuard takes FOR SHARE on the project's encryption part row and fails
@@ -449,12 +336,4 @@ func hasMigrated(tx *gorm.DB, projectID string) (bool, error) {
 	var migrations int64
 	err := tx.Raw(`SELECT count(*) FROM shld_shamir_migrations WHERE project_id = ? AND success`, projectID).Scan(&migrations).Error
 	return migrations > 0, err
-}
-
-func (r *repository) logError(ctx context.Context, msg string, err error) {
-	if errors.Is(err, domainErrors.ErrEncryptionPartChanged) || errors.Is(err, domainErrors.ErrInvalidEncryptionPart) {
-		r.logger.WarnContext(ctx, msg, logger.Error(err))
-		return
-	}
-	r.logger.ErrorContext(ctx, msg, logger.Error(err))
 }

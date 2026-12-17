@@ -21,7 +21,7 @@ func AuthenticateServiceToken(token string) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			presented := r.Header.Get(ServiceTokenHeader)
 			if len(token) < minServiceTokenLength || subtle.ConstantTimeCompare([]byte(presented), []byte(token)) != 1 {
-				api.RespondWithError(w, api.ErrInvalidServiceToken)
+				api.Fail(w, r, api.ErrInvalidServiceToken)
 				return
 			}
 			next.ServeHTTP(w, r)

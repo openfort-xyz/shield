@@ -59,7 +59,7 @@ func TestProjectAuthenticators_PendingSecret(t *testing.T) {
 			}
 			auth, err := newAuth(repo, "key", tt.secret).Authenticate(context.Background())
 
-			if ok := err == nil && auth != nil && auth.ProjectID == "project"; ok != tt.wantOK {
+			if ok := err == nil && auth != nil && auth.ID == "project"; ok != tt.wantOK {
 				t.Errorf("authenticated = %v (err %v), want %v", ok, err, tt.wantOK)
 			}
 		})
@@ -79,7 +79,7 @@ func TestProjectAuthenticators_DisabledProject(t *testing.T) {
 	if _, err := NewProjectAuthenticator(repo, "key", other).Authenticate(context.Background()); err == nil || errors.Is(err, domainErrors.ErrProjectDisabled) {
 		t.Errorf("disabled project, wrong secret: err = %v, want a credential error", err)
 	}
-	if auth, err := NewProjectAuthenticatorAllowingDisabled(repo, "key", secret).Authenticate(context.Background()); err != nil || auth.ProjectID != "project" {
+	if auth, err := NewProjectAuthenticatorAllowingDisabled(repo, "key", secret).Authenticate(context.Background()); err != nil || auth.ID != "project" {
 		t.Errorf("allowing disabled: auth = %v, err = %v, want project", auth, err)
 	}
 }

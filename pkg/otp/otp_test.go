@@ -39,19 +39,9 @@ func TestOtp(t *testing.T) {
 		encryptionPartsRepo.ExpectedCalls = nil
 		encryptionPartsRepo.On("Set", mock.Anything, mock.Anything, mock.Anything).Return(nil)
 		encryptionPartsRepo.On("Delete", mock.Anything, mock.Anything).Return(nil)
-		encryptionPartsRepo.On("Update", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 
-		config := OnboardingTrackerConfig{
-			WindowMS:              DefaultSecurityConfig.UserOnboardingWindowMS,
-			OTPGenerationWindowMS: DefaultSecurityConfig.OTPGenerationWindowMS,
-			MaxAttempts:           DefaultSecurityConfig.MaxUserOnboardAttempts,
-		}
-		otpOnbTracker := NewOnboardingTracker(config, &tClock)
-
-		otpService, err := NewInMemoryOTPService(encryptionPartsRepo, otpOnbTracker, DefaultSecurityConfig, &tClock)
-		if err != nil {
-			panic(err)
-		}
+		encryptionPartsRepo.On("Get", mock.Anything, mock.Anything).Return("", errors.ErrDataInDBNotFound).Once()
+		otpService := New(encryptionPartsRepo, DefaultConfig, &tClock)
 
 		testUserID := "testUserID12345"
 
@@ -93,19 +83,9 @@ func TestOtp(t *testing.T) {
 		encryptionPartsRepo.ExpectedCalls = nil
 		encryptionPartsRepo.On("Set", mock.Anything, mock.Anything, mock.Anything).Return(nil)
 		encryptionPartsRepo.On("Delete", mock.Anything, mock.Anything).Return(nil)
-		encryptionPartsRepo.On("Update", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 
-		config := OnboardingTrackerConfig{
-			WindowMS:              DefaultSecurityConfig.UserOnboardingWindowMS,
-			OTPGenerationWindowMS: DefaultSecurityConfig.OTPGenerationWindowMS,
-			MaxAttempts:           DefaultSecurityConfig.MaxUserOnboardAttempts,
-		}
-		otpOnbTracker := NewOnboardingTracker(config, &tClock)
-
-		otpService, err := NewInMemoryOTPService(encryptionPartsRepo, otpOnbTracker, DefaultSecurityConfig, &tClock)
-		if err != nil {
-			panic(err)
-		}
+		encryptionPartsRepo.On("Get", mock.Anything, mock.Anything).Return("", errors.ErrDataInDBNotFound).Once()
+		otpService := New(encryptionPartsRepo, DefaultConfig, &tClock)
 
 		testUserID := "testUserID12345"
 
@@ -144,19 +124,9 @@ func TestOtp(t *testing.T) {
 		encryptionPartsRepo.ExpectedCalls = nil
 		encryptionPartsRepo.On("Set", mock.Anything, mock.Anything, mock.Anything).Return(nil)
 		encryptionPartsRepo.On("Delete", mock.Anything, mock.Anything).Return(nil)
-		encryptionPartsRepo.On("Update", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 
-		config := OnboardingTrackerConfig{
-			WindowMS:              DefaultSecurityConfig.UserOnboardingWindowMS,
-			OTPGenerationWindowMS: DefaultSecurityConfig.OTPGenerationWindowMS,
-			MaxAttempts:           DefaultSecurityConfig.MaxUserOnboardAttempts,
-		}
-		otpOnbTracker := NewOnboardingTracker(config, &tClock)
-
-		otpService, err := NewInMemoryOTPService(encryptionPartsRepo, otpOnbTracker, DefaultSecurityConfig, &tClock)
-		if err != nil {
-			panic(err)
-		}
+		encryptionPartsRepo.On("Get", mock.Anything, mock.Anything).Return("", errors.ErrDataInDBNotFound).Once()
+		otpService := New(encryptionPartsRepo, DefaultConfig, &tClock)
 
 		testUserID := "testUserID12345"
 
@@ -197,19 +167,9 @@ func TestOtpBruteForce(t *testing.T) {
 		encryptionPartsRepo.ExpectedCalls = nil
 		encryptionPartsRepo.On("Set", mock.Anything, mock.Anything, mock.Anything).Return(nil)
 		encryptionPartsRepo.On("Delete", mock.Anything, mock.Anything).Return(nil)
-		encryptionPartsRepo.On("Update", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 
-		config := OnboardingTrackerConfig{
-			WindowMS:              DefaultSecurityConfig.UserOnboardingWindowMS,
-			OTPGenerationWindowMS: DefaultSecurityConfig.OTPGenerationWindowMS,
-			MaxAttempts:           DefaultSecurityConfig.MaxUserOnboardAttempts,
-		}
-		otpOnbTracker := NewOnboardingTracker(config, &tClock)
-
-		otpService, err := NewInMemoryOTPService(encryptionPartsRepo, otpOnbTracker, DefaultSecurityConfig, &tClock)
-		if err != nil {
-			panic(err)
-		}
+		encryptionPartsRepo.On("Get", mock.Anything, mock.Anything).Return("", errors.ErrDataInDBNotFound).Once()
+		otpService := New(encryptionPartsRepo, DefaultConfig, &tClock)
 
 		testUserID := "testUserID12345"
 
@@ -254,19 +214,9 @@ func TestOtpBruteForce(t *testing.T) {
 		encryptionPartsRepo.ExpectedCalls = nil
 		encryptionPartsRepo.On("Set", mock.Anything, mock.Anything, mock.Anything).Return(nil)
 		encryptionPartsRepo.On("Delete", mock.Anything, mock.Anything).Return(nil)
-		encryptionPartsRepo.On("Update", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 
-		config := OnboardingTrackerConfig{
-			WindowMS:              DefaultSecurityConfig.UserOnboardingWindowMS,
-			OTPGenerationWindowMS: DefaultSecurityConfig.OTPGenerationWindowMS,
-			MaxAttempts:           DefaultSecurityConfig.MaxUserOnboardAttempts,
-		}
-		otpOnbTracker := NewOnboardingTracker(config, &tClock)
-
-		otpService, err := NewInMemoryOTPService(encryptionPartsRepo, otpOnbTracker, DefaultSecurityConfig, &tClock)
-		if err != nil {
-			panic(err)
-		}
+		encryptionPartsRepo.On("Get", mock.Anything, mock.Anything).Return("", errors.ErrDataInDBNotFound).Once()
+		otpService := New(encryptionPartsRepo, DefaultConfig, &tClock)
 
 		testUserID := "testUserID12345"
 

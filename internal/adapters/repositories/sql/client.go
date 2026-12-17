@@ -1,6 +1,8 @@
 package sql
 
 import (
+	"context"
+	"errors"
 	"io"
 	"log"
 	"os"
@@ -18,19 +20,16 @@ type Client struct {
 }
 
 func New(cfg *Config) (*Client, error) {
-	if cfg == nil {
-		return nil, ErrMissingConfig
-	}
-
 	dsn, err := cfg.postgresDSN()
 	if err != nil {
 		return nil, err
 	}
 
-	dialector := postgres.New(postgres.Config{
-		DSN:                  dsn,
-		PreferSimpleProtocol: true,
-	})
+	// The simple protocol sends times with their zone, which the session
+	// (TimeZone in the DSN) converts for TIMESTAMP columns. pgx's extended
+	// protocol stores the local wall clock instead, and its cached statements
+	// need a session-keeping proxy and survive no SELECT * across a migration.
+	dialector := postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true})
 
 	// Standalone writes are single statements; multi-statement writes use
 	// explicit transactions, so GORM's implicit BEGIN/COMMIT only adds round trips.
@@ -51,40 +50,20 @@ func New(cfg *Config) (*Client, error) {
 	return &Client{db}, nil
 }
 
+// Migrate applies the pending migrations.
 func (c *Client) Migrate() error {
 	migrationDir, err := filepath.Abs(migrationDirectory)
 	if err != nil {
 		return err
 	}
-
 	if err := goose.SetDialect(c.Name()); err != nil {
 		return err
 	}
-
 	db, err := c.DB.DB()
 	if err != nil {
 		return err
 	}
-
 	return goose.Run("up", db, migrationDir)
-}
-
-func (c *Client) Rollback() error {
-	migrationDir, err := filepath.Abs(migrationDirectory)
-	if err != nil {
-		return err
-	}
-
-	if err := goose.SetDialect(c.Name()); err != nil {
-		return err
-	}
-
-	db, err := c.DB.DB()
-	if err != nil {
-		return err
-	}
-
-	return goose.Run("down", db, migrationDir)
 }
 
 func CreateMigration(name string) error {
@@ -92,27 +71,42 @@ func CreateMigration(name string) error {
 	if err != nil {
 		return err
 	}
-
 	return goose.Run("create", nil, migrationDir, name, "sql")
 }
 
-func (c *Client) Close() error {
-	sqlDB, err := c.DB.DB()
+// Ping reports whether the database answers.
+func (c *Client) Ping(ctx context.Context) error {
+	db, err := c.DB.DB()
 	if err != nil {
 		return err
 	}
+	return db.PingContext(ctx)
+}
 
-	return sqlDB.Close()
+func (c *Client) Close() error {
+	db, err := c.DB.DB()
+	if err != nil {
+		return err
+	}
+	return db.Close()
+}
+
+// OrNotFound returns err, or notFound in place of GORM's missing-record error.
+func OrNotFound(err, notFound error) error {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return notFound
+	}
+	return err
 }
 
 // newGormLogger is GORM's default logger with bound parameters left out of
 // slow-query and error lines: they carry share ciphertext, encryption parts
-// and API keys.
+// and API keys. A missing record is an answer, not an error.
 func newGormLogger(w io.Writer) gormlogger.Interface {
 	return gormlogger.New(log.New(w, "\r\n", log.LstdFlags), gormlogger.Config{
-		SlowThreshold:        200 * time.Millisecond,
-		LogLevel:             gormlogger.Warn,
-		ParameterizedQueries: true,
-		Colorful:             true,
+		SlowThreshold:             200 * time.Millisecond,
+		LogLevel:                  gormlogger.Warn,
+		ParameterizedQueries:      true,
+		IgnoreRecordNotFoundError: true,
 	})
 }

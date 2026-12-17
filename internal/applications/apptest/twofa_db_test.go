@@ -3,6 +3,7 @@ package apptest
 import (
 	"context"
 	"errors"
+	domainErrors "github.com/openfort-xyz/shield/internal/core/domain/errors"
 	"testing"
 
 	"github.com/openfort-xyz/shield/internal/applications/shareapp"
@@ -53,8 +54,8 @@ func TestEnable2FA_CachedProjectDoesNotSkipOTP(t *testing.T) {
 			}
 			ctx := contexter.WithExternalUserID(UserContext(p), "external-user")
 
-			if err := tt.read(apps, ctx, session); !errors.Is(err, shareapp.ErrOTPVerificationRequired) {
-				t.Errorf("read with a session registered before 2FA: err = %v, want %v", err, shareapp.ErrOTPVerificationRequired)
+			if err := tt.read(apps, ctx, session); !errors.Is(err, domainErrors.ErrOTPVerificationRequired) {
+				t.Errorf("read with a session registered before 2FA: err = %v, want %v", err, domainErrors.ErrOTPVerificationRequired)
 			}
 		})
 	}

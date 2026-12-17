@@ -14,7 +14,6 @@ import (
 	"github.com/openfort-xyz/shield/internal/adapters/repositories/mocks/sharemockrepo"
 	"github.com/openfort-xyz/shield/internal/adapters/repositories/mocks/usercontactmockrepo"
 	"github.com/openfort-xyz/shield/internal/core/services/projectsvc"
-	"github.com/openfort-xyz/shield/internal/core/services/providersvc"
 	"github.com/openfort-xyz/shield/pkg/contexter"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -28,11 +27,10 @@ func TestProjectApplication_DeleteProject(t *testing.T) {
 	notificationsRepo := new(notificationsmockrepo.MockNotificationsRepository)
 	userContactRepo := new(usercontactmockrepo.MockUserContactRepository)
 	projectService := projectsvc.New(projectRepo, 60*time.Second)
-	providerService := providersvc.New(providerRepo)
 	encryptionPartsRepo := new(encryptionpartsmockrepo.MockEncryptionPartsRepository)
 	encryptionFactory := encryption.NewEncryptionFactory(encryptionPartsRepo, projectRepo)
 	rateLimiter := NewRequestTracker(&TestClock{})
-	app := New(projectService, projectRepo, providerService, providerRepo, shareRepo, notificationsRepo, userContactRepo, encryptionFactory, encryptionPartsRepo, nil, nil, rateLimiter)
+	app := New(projectService, projectRepo, providerRepo, shareRepo, notificationsRepo, userContactRepo, encryptionFactory, encryptionPartsRepo, nil, nil, rateLimiter)
 
 	tc := []struct {
 		name    string

@@ -25,19 +25,6 @@ type Project struct {
 	DisabledAt *time.Time `gorm:"column:disabled_at"`
 }
 
-type ProjectWithRateLimit struct {
-	ID                   string         `gorm:"column:id;primaryKey"`
-	Name                 string         `gorm:"column:name"`
-	APIKey               string         `gorm:"column:api_key"`
-	APISecret            string         `gorm:"column:api_secret"`
-	CreatedAt            time.Time      `gorm:"column:created_at;autoCreateTime"`
-	UpdatedAt            time.Time      `gorm:"column:updated_at;autoUpdateTime"`
-	DeletedAt            gorm.DeletedAt `gorm:"column:deleted_at"`
-	Enable2FA            bool           `gorm:"column:enable_2fa"`
-	SMSRequestsPerHour   int64          `gorm:"column:sms_requests_per_hour"`
-	EmailRequestsPerHour int64          `gorm:"column:email_requests_per_hour"`
-}
-
 func (Project) TableName() string {
 	return "shld_projects"
 }

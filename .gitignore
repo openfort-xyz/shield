@@ -24,7 +24,8 @@
 !.github/workflows/release-prod.yml
 !.github/workflows/release-stage.yml
 
-!pkg/resend/otp_template.html
+!internal/adapters/notifications/otp_template.html
+!.dockerignore
 !.env.example
 
 !README.md

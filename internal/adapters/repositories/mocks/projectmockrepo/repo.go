@@ -33,12 +33,12 @@ func (m *MockProjectRepository) Get(ctx context.Context, projectID string) (*pro
 	return args.Get(0).(*project.Project), args.Error(1)
 }
 
-func (m *MockProjectRepository) GetWithRateLimit(ctx context.Context, projectID string) (*project.WithRateLimit, error) {
+func (m *MockProjectRepository) GetWithRateLimit(ctx context.Context, projectID string) (*project.Project, error) {
 	args := m.Mock.Called(ctx, projectID)
 	if args.Get(0) == nil {
 		return nil, args.Error(1)
 	}
-	return args.Get(0).(*project.WithRateLimit), args.Error(1)
+	return args.Get(0).(*project.Project), args.Error(1)
 }
 
 func (m *MockProjectRepository) Update2FA(ctx context.Context, projectID string, enable2FA bool, check project.CheckAPISecretFunc) error {

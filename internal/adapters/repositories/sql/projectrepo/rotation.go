@@ -2,11 +2,11 @@ package projectrepo
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
 	"fmt"
-	"log/slog"
 	"time"
 
+	"github.com/openfort-xyz/shield/internal/adapters/repositories/sql"
 	domainErrors "github.com/openfort-xyz/shield/internal/core/domain/errors"
 	"github.com/openfort-xyz/shield/internal/core/domain/project"
 	"gorm.io/gorm"
@@ -14,9 +14,7 @@ import (
 )
 
 func (r *repository) PrepareEncryptionKeyRotation(ctx context.Context, projectID string, check project.CheckAPISecretFunc, prepare project.PrepareRotationFunc) error {
-	r.logger.InfoContext(ctx, "preparing encryption key rotation", slog.String("project_id", projectID))
-
-	return r.db.Transaction(func(tx *gorm.DB) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := CheckCredentials(tx, projectID, check); err != nil {
 			return err
 		}
@@ -42,9 +40,9 @@ func (r *repository) PrepareEncryptionKeyRotation(ctx context.Context, projectID
 }
 
 func (r *repository) CommitEncryptionKeyRotation(ctx context.Context, projectID string, check project.CheckAPISecretFunc, commit project.CommitRotationFunc) error {
-	r.logger.InfoContext(ctx, "committing encryption key rotation", slog.String("project_id", projectID))
-
-	return r.db.Transaction(func(tx *gorm.DB) error {
+	// Not cancelled with the request: a caller that gives up on a large
+	// project must find the rotation committed when it retries, not start over.
+	return r.db.WithContext(context.WithoutCancel(ctx)).Transaction(func(tx *gorm.DB) error {
 		if err := CheckCredentials(tx, projectID, check); err != nil {
 			return err
 		}
@@ -62,26 +60,15 @@ func (r *repository) CommitEncryptionKeyRotation(ctx context.Context, projectID 
 			return err
 		}
 
-		for _, shr := range committed.Shares {
-			res := tx.Exec(`UPDATE shld_shares SET data = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, shr.Secret, shr.ID)
-			if res.Error != nil {
-				return res.Error
-			}
-			if res.RowsAffected != 1 {
-				return fmt.Errorf("re-encrypting share %s: %d rows updated, want 1", shr.ID, res.RowsAffected)
-			}
+		if err := updateSecrets(tx, committed.Shares); err != nil {
+			return err
 		}
 
 		// In place, never DELETE+INSERT: a share write blocked on FOR SHARE
 		// must see the new part, not zero rows (sharerepo TestPartRowLockSemantics).
-		var keyCheck *string
-		if committed.Key.KeyCheck != nil {
-			check := string(*committed.Key.KeyCheck)
-			keyCheck = &check
-		}
 		return tx.Model(&EncryptionPart{}).Where("project_id = ?", projectID).Updates(map[string]any{
 			"part":               string(committed.Key.Part),
-			"key_check":          keyCheck,
+			"key_check":          (*string)(committed.Key.KeyCheck),
 			"pending_part":       nil,
 			"pending_key_check":  nil,
 			"pending_expires_at": nil,
@@ -103,17 +90,13 @@ func lockRotationState(tx *gorm.DB, projectID string) (*project.EncryptionKeyRot
 		return nil, domainErrors.ErrEncryptionPartNotFound
 	}
 
-	var migrations int64
-	err = tx.Model(&Migration{}).Where("project_id = ? AND success = ?", projectID, true).Count(&migrations).Error
+	migrated, err := hasMigrated(tx, projectID)
 	if err != nil {
 		return nil, err
 	}
 
 	row := parts[0]
-	state := &project.EncryptionKeyRotation{
-		Current:  *toEncryptionKey(&row),
-		Migrated: migrations > 0,
-	}
+	state := &project.EncryptionKeyRotation{Current: *row.toDomain(), Migrated: migrated}
 	if row.PendingPart != nil && row.PendingKeyCheck != nil && row.PendingExpiresAt != nil {
 		state.Pending = &project.PendingEncryptionKey{
 			Part:      project.StoredPart(*row.PendingPart),
@@ -142,16 +125,30 @@ func listProjectShares(tx *gorm.DB, projectID string, lock bool) ([]project.Encr
 	return shares, err
 }
 
+// updateSecrets stores the re-encrypted shares in one statement, so a large
+// project does not hold its locks for a round trip per share.
+// ponytail: one parameter holds every ciphertext; send batches if a project's
+// shares ever outgrow a comfortable statement (Postgres allows 1 GB).
+func updateSecrets(tx *gorm.DB, shares []project.EncryptedShare) error {
+	if len(shares) == 0 {
+		return nil
+	}
+	// gosec G117: these are ciphertexts on their way to the database.
+	rows, err := json.Marshal(shares) //nolint:gosec
+	if err != nil {
+		return err
+	}
+	res := tx.Exec(`UPDATE shld_shares s SET data = v.secret, updated_at = CURRENT_TIMESTAMP
+		FROM json_to_recordset(?::json) AS v(id text, secret text) WHERE s.id = v.id`, string(rows))
+	if res.Error == nil && res.RowsAffected != int64(len(shares)) {
+		return fmt.Errorf("re-encrypting shares: %d rows updated, want %d", res.RowsAffected, len(shares))
+	}
+	return res.Error
+}
+
 func (r *repository) SetPendingAPIKey(ctx context.Context, projectID, apiKey string, expiresAt time.Time, check project.CheckAPISecretFunc) error {
-	r.logger.InfoContext(ctx, "setting pending API key", slog.String("project_id", projectID))
-
-	return r.db.Transaction(func(tx *gorm.DB) error {
-		dbProj, err := lockProject(tx, projectID)
-		if err != nil {
-			return err
-		}
-
-		if err := check(project.APISecretRotation{APIKey: dbProj.APIKey, APISecretHash: dbProj.APISecret}); err != nil {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := checkLocked(tx, projectID, clause.LockingStrengthUpdate, check); err != nil {
 			return err
 		}
 
@@ -163,24 +160,11 @@ func (r *repository) SetPendingAPIKey(ctx context.Context, projectID, apiKey str
 }
 
 func (r *repository) GetByPendingAPIKey(ctx context.Context, apiKey string) (*project.Project, error) {
-	r.logger.InfoContext(ctx, "getting project by pending API key")
-
-	dbProj := &Project{}
-	err := r.db.Where("pending_api_key = ? AND pending_api_key_expires_at > ?", apiKey, time.Now()).First(dbProj).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, domainErrors.ErrProjectNotFound
-		}
-		return nil, err
-	}
-
-	return r.parser.toDomain(dbProj), nil
+	return r.first(ctx, "pending_api_key = ? AND pending_api_key_expires_at > ?", apiKey, time.Now())
 }
 
 func (r *repository) CommitAPIKeyRotation(ctx context.Context, projectID string, commit project.CommitAPIKeyRotationFunc) error {
-	r.logger.InfoContext(ctx, "committing API key rotation", slog.String("project_id", projectID))
-
-	return r.db.Transaction(func(tx *gorm.DB) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		dbProj, err := lockProject(tx, projectID)
 		if err != nil {
 			return err
@@ -205,15 +189,8 @@ func (r *repository) CommitAPIKeyRotation(ctx context.Context, projectID string,
 }
 
 func (r *repository) SetPendingAPISecret(ctx context.Context, projectID, secretHash string, expiresAt time.Time, check project.CheckAPISecretFunc) error {
-	r.logger.InfoContext(ctx, "setting pending API secret", slog.String("project_id", projectID))
-
-	return r.db.Transaction(func(tx *gorm.DB) error {
-		dbProj, err := lockProject(tx, projectID)
-		if err != nil {
-			return err
-		}
-
-		if err := check(project.APISecretRotation{APIKey: dbProj.APIKey, APISecretHash: dbProj.APISecret}); err != nil {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := checkLocked(tx, projectID, clause.LockingStrengthUpdate, check); err != nil {
 			return err
 		}
 
@@ -225,20 +202,13 @@ func (r *repository) SetPendingAPISecret(ctx context.Context, projectID, secretH
 }
 
 func (r *repository) CommitAPISecretRotation(ctx context.Context, projectID string, commit project.CommitAPISecretRotationFunc) error {
-	r.logger.InfoContext(ctx, "committing API secret rotation", slog.String("project_id", projectID))
-
-	return r.db.Transaction(func(tx *gorm.DB) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		dbProj, err := lockProject(tx, projectID)
 		if err != nil {
 			return err
 		}
 
-		swap, err := commit(project.APISecretRotation{
-			APIKey:           dbProj.APIKey,
-			APISecretHash:    dbProj.APISecret,
-			PendingHash:      dbProj.PendingAPISecret,
-			PendingExpiresAt: dbProj.PendingAPISecretExpiresAt,
-		})
+		swap, err := commit(dbProj.secretState())
 		if err != nil || !swap {
 			return err
 		}
@@ -280,7 +250,17 @@ func checkLocked(tx *gorm.DB, projectID, strength string, check project.CheckAPI
 	if err != nil {
 		return err
 	}
-	return check(project.APISecretRotation{APIKey: dbProj.APIKey, APISecretHash: dbProj.APISecret})
+	return check(dbProj.secretState())
+}
+
+// secretState is what a credential check sees of the locked row.
+func (p *Project) secretState() project.APISecretRotation {
+	return project.APISecretRotation{
+		APIKey:           p.APIKey,
+		APISecretHash:    p.APISecret,
+		PendingHash:      p.PendingAPISecret,
+		PendingExpiresAt: p.PendingAPISecretExpiresAt,
+	}
 }
 
 // readLive locks the project row and refuses a deleted or disabled project,
@@ -288,11 +268,8 @@ func checkLocked(tx *gorm.DB, projectID, strength string, check project.CheckAPI
 func readLive(tx *gorm.DB, projectID, strength string) (*Project, error) {
 	dbProj := &Project{}
 	err := tx.Clauses(clause.Locking{Strength: strength}).Where("id = ?", projectID).First(dbProj).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, domainErrors.ErrProjectNotFound
-	}
 	if err != nil {
-		return nil, err
+		return nil, sql.OrNotFound(err, domainErrors.ErrProjectNotFound)
 	}
 	if dbProj.DisabledAt != nil {
 		return nil, domainErrors.ErrProjectDisabled

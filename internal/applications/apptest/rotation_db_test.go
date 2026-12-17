@@ -6,9 +6,7 @@ import (
 	"testing"
 	"time"
 
-	sssrec "github.com/openfort-xyz/shield/internal/adapters/encryption/sss_reconstruction_strategy"
 	"github.com/openfort-xyz/shield/internal/adapters/repositories/sql/dbtest"
-	"github.com/openfort-xyz/shield/internal/applications/projectapp"
 	"github.com/openfort-xyz/shield/internal/applications/shareapp"
 	domainErrors "github.com/openfort-xyz/shield/internal/core/domain/errors"
 	"github.com/openfort-xyz/shield/internal/core/domain/project"
@@ -92,8 +90,8 @@ func TestEncryptionKeyRotation_EveryShareDecryptsUnderNewPart(t *testing.T) {
 			t.Errorf("share %s (not a live project share) changed: %q, want %q", id, got, data)
 		}
 	}
-	if _, err := apps.secret(t, p, part); !errors.Is(err, shareapp.ErrInvalidEncryptionPart) {
-		t.Errorf("old part after rotation: err = %v, want %v", err, shareapp.ErrInvalidEncryptionPart)
+	if _, err := apps.secret(t, p, part); !errors.Is(err, domainErrors.ErrInvalidEncryptionPart) {
+		t.Errorf("old part after rotation: err = %v, want %v", err, domainErrors.ErrInvalidEncryptionPart)
 	}
 	if !apps.pendingCleared(t, p) {
 		t.Error("pending rotation not cleared after commit")
@@ -115,8 +113,8 @@ func TestEncryptionKeyRotation_RetryConverges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prepare again: %v", err)
 	}
-	if _, err := apps.Project.CommitEncryptionKeyRotation(ctx, part, lost); !errors.Is(err, projectapp.ErrInvalidEncryptionPart) {
-		t.Errorf("commit with a replaced pending part: err = %v, want %v", err, projectapp.ErrInvalidEncryptionPart)
+	if _, err := apps.Project.CommitEncryptionKeyRotation(ctx, part, lost); !errors.Is(err, domainErrors.ErrInvalidEncryptionPart) {
+		t.Errorf("commit with a replaced pending part: err = %v, want %v", err, domainErrors.ErrInvalidEncryptionPart)
 	}
 	committed, err := apps.Project.CommitEncryptionKeyRotation(ctx, part, newPart)
 	if err != nil || !committed {
@@ -133,8 +131,8 @@ func TestEncryptionKeyRotation_RetryConverges(t *testing.T) {
 	}
 
 	// The old part can no longer start a rotation; the new one can.
-	if _, err := apps.Project.PrepareEncryptionKeyRotation(ctx, part); !errors.Is(err, projectapp.ErrInvalidEncryptionPart) {
-		t.Errorf("prepare with the old part: err = %v, want %v", err, projectapp.ErrInvalidEncryptionPart)
+	if _, err := apps.Project.PrepareEncryptionKeyRotation(ctx, part); !errors.Is(err, domainErrors.ErrInvalidEncryptionPart) {
+		t.Errorf("prepare with the old part: err = %v, want %v", err, domainErrors.ErrInvalidEncryptionPart)
 	}
 	if _, err := apps.Project.PrepareEncryptionKeyRotation(ctx, newPart); err != nil {
 		t.Errorf("prepare with the new part: %v", err)
@@ -148,15 +146,15 @@ func TestEncryptionKeyRotation_WrongCurrentPartChangesNothing(t *testing.T) {
 	_, otherPart := apps.SeedEncryptedProject(t)
 	ctx := ProjectContext(p)
 
-	if _, err := apps.Project.PrepareEncryptionKeyRotation(ctx, otherPart); !errors.Is(err, projectapp.ErrInvalidEncryptionPart) {
-		t.Errorf("prepare with a wrong part: err = %v, want %v", err, projectapp.ErrInvalidEncryptionPart)
+	if _, err := apps.Project.PrepareEncryptionKeyRotation(ctx, otherPart); !errors.Is(err, domainErrors.ErrInvalidEncryptionPart) {
+		t.Errorf("prepare with a wrong part: err = %v, want %v", err, domainErrors.ErrInvalidEncryptionPart)
 	}
 	newPart, err := apps.Project.PrepareEncryptionKeyRotation(ctx, part)
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
-	if _, err := apps.Project.CommitEncryptionKeyRotation(ctx, otherPart, newPart); !errors.Is(err, projectapp.ErrInvalidEncryptionPart) {
-		t.Errorf("commit with a wrong current part: err = %v, want %v", err, projectapp.ErrInvalidEncryptionPart)
+	if _, err := apps.Project.CommitEncryptionKeyRotation(ctx, otherPart, newPart); !errors.Is(err, domainErrors.ErrInvalidEncryptionPart) {
+		t.Errorf("commit with a wrong current part: err = %v, want %v", err, domainErrors.ErrInvalidEncryptionPart)
 	}
 	if got, err := apps.secret(t, p, part); err != nil || got != "wallet" {
 		t.Errorf("share after rejected commit = %q, %v; want it unchanged under the old part", got, err)
@@ -173,8 +171,8 @@ func TestEncryptionKeyRotation_LegacyKeyWithoutCheck(t *testing.T) {
 	dbtest.Exec(t, apps.DB, `UPDATE shld_shares SET reference = ? WHERE id = ?`, share.DefaultReference, id)
 	_, otherPart := apps.SeedEncryptedProject(t)
 
-	if _, err := apps.Project.PrepareEncryptionKeyRotation(ProjectContext(p), otherPart); !errors.Is(err, projectapp.ErrInvalidEncryptionPart) {
-		t.Errorf("legacy prepare with a wrong part: err = %v, want %v", err, projectapp.ErrInvalidEncryptionPart)
+	if _, err := apps.Project.PrepareEncryptionKeyRotation(ProjectContext(p), otherPart); !errors.Is(err, domainErrors.ErrInvalidEncryptionPart) {
+		t.Errorf("legacy prepare with a wrong part: err = %v, want %v", err, domainErrors.ErrInvalidEncryptionPart)
 	}
 	newPart, err := apps.Project.PrepareEncryptionKeyRotation(ProjectContext(p), part)
 	if err != nil {
@@ -184,8 +182,8 @@ func TestEncryptionKeyRotation_LegacyKeyWithoutCheck(t *testing.T) {
 	// Before commit, the pending part must already be rejected for writes.
 	err = apps.Share.RegisterShare(UserContext(p), &share.Share{Secret: "early", Entropy: share.EntropyProject, Reference: ptr("early")},
 		shareapp.WithEncryptionPart(newPart))
-	if !errors.Is(err, shareapp.ErrInvalidEncryptionPart) {
-		t.Errorf("write with the pending part before commit: err = %v, want %v", err, shareapp.ErrInvalidEncryptionPart)
+	if !errors.Is(err, domainErrors.ErrInvalidEncryptionPart) {
+		t.Errorf("write with the pending part before commit: err = %v, want %v", err, domainErrors.ErrInvalidEncryptionPart)
 	}
 
 	if committed, err := apps.Project.CommitEncryptionKeyRotation(ProjectContext(p), part, newPart); err != nil || !committed {
@@ -202,8 +200,8 @@ func TestEncryptionKeyRotation_PreconditionErrors(t *testing.T) {
 	t.Run("commit without prepare", func(t *testing.T) {
 		p, part := apps.SeedEncryptedProject(t)
 		_, otherPart := apps.SeedEncryptedProject(t)
-		if _, err := apps.Project.CommitEncryptionKeyRotation(ProjectContext(p), part, otherPart); !errors.Is(err, projectapp.ErrNoPendingRotation) {
-			t.Errorf("err = %v, want %v", err, projectapp.ErrNoPendingRotation)
+		if _, err := apps.Project.CommitEncryptionKeyRotation(ProjectContext(p), part, otherPart); !errors.Is(err, domainErrors.ErrNoPendingRotation) {
+			t.Errorf("err = %v, want %v", err, domainErrors.ErrNoPendingRotation)
 		}
 	})
 
@@ -214,8 +212,8 @@ func TestEncryptionKeyRotation_PreconditionErrors(t *testing.T) {
 			t.Fatalf("prepare: %v", err)
 		}
 		dbtest.Exec(t, apps.DB, `UPDATE shld_encryption_parts SET pending_expires_at = now() - interval '1 minute' WHERE project_id = ?`, p.ID)
-		if _, err := apps.Project.CommitEncryptionKeyRotation(ProjectContext(p), part, newPart); !errors.Is(err, projectapp.ErrRotationExpired) {
-			t.Errorf("err = %v, want %v", err, projectapp.ErrRotationExpired)
+		if _, err := apps.Project.CommitEncryptionKeyRotation(ProjectContext(p), part, newPart); !errors.Is(err, domainErrors.ErrRotationExpired) {
+			t.Errorf("err = %v, want %v", err, domainErrors.ErrRotationExpired)
 		}
 		if _, err := apps.Project.PrepareEncryptionKeyRotation(ProjectContext(p), part); err != nil {
 			t.Errorf("prepare after expiry: %v", err)
@@ -224,15 +222,15 @@ func TestEncryptionKeyRotation_PreconditionErrors(t *testing.T) {
 
 	t.Run("key not migrated", func(t *testing.T) {
 		p := dbtest.SeedProject(t, apps.DB, "stored", false)
-		if _, err := apps.Project.PrepareEncryptionKeyRotation(ProjectContext(p), "part"); !errors.Is(err, projectapp.ErrProjectNotMigrated) {
-			t.Errorf("err = %v, want %v", err, projectapp.ErrProjectNotMigrated)
+		if _, err := apps.Project.PrepareEncryptionKeyRotation(ProjectContext(p), "part"); !errors.Is(err, domainErrors.ErrProjectNotMigrated) {
+			t.Errorf("err = %v, want %v", err, domainErrors.ErrProjectNotMigrated)
 		}
 	})
 
 	t.Run("no encryption key", func(t *testing.T) {
 		p := dbtest.SeedProject(t, apps.DB, "", true)
-		if _, err := apps.Project.PrepareEncryptionKeyRotation(ProjectContext(p), "part"); !errors.Is(err, projectapp.ErrEncryptionNotConfigured) {
-			t.Errorf("err = %v, want %v", err, projectapp.ErrEncryptionNotConfigured)
+		if _, err := apps.Project.PrepareEncryptionKeyRotation(ProjectContext(p), "part"); !errors.Is(err, domainErrors.ErrEncryptionPartNotFound) {
+			t.Errorf("err = %v, want %v", err, domainErrors.ErrEncryptionPartNotFound)
 		}
 	})
 }
@@ -280,13 +278,13 @@ func TestEncryptionKeyRotation_StalePartsRejectedAfterCommit(t *testing.T) {
 
 	newPart := apps.rotate(t, p, part)
 
-	if _, err := apps.Share.GetShare(UserContext(p), shareapp.WithEncryptionSession(session)); !errors.Is(err, shareapp.ErrInvalidEncryptionPart) {
-		t.Errorf("session opened with the old part: err = %v, want %v", err, shareapp.ErrInvalidEncryptionPart)
+	if _, err := apps.Share.GetShare(UserContext(p), shareapp.WithEncryptionSession(session)); !errors.Is(err, domainErrors.ErrInvalidEncryptionPart) {
+		t.Errorf("session opened with the old part: err = %v, want %v", err, domainErrors.ErrInvalidEncryptionPart)
 	}
 	err = apps.Share.RegisterShare(UserContext(p), &share.Share{Secret: "late", Entropy: share.EntropyProject, Reference: ptr("late")},
 		shareapp.WithEncryptionPart(part))
-	if !errors.Is(err, shareapp.ErrInvalidEncryptionPart) {
-		t.Errorf("write with the old part: err = %v, want %v", err, shareapp.ErrInvalidEncryptionPart)
+	if !errors.Is(err, domainErrors.ErrInvalidEncryptionPart) {
+		t.Errorf("write with the old part: err = %v, want %v", err, domainErrors.ErrInvalidEncryptionPart)
 	}
 	apps.register(t, p, newPart, "fresh", "fresh")
 }
@@ -301,8 +299,8 @@ func TestImportShare_ProjectEntropyRejected(t *testing.T) {
 
 	err := apps.Share.ImportShare(ProjectContext(p), &share.Share{UserID: p.UserID, Secret: "ciphertext", Entropy: share.EntropyProject, Reference: ptr("imported")})
 
-	if !errors.Is(err, shareapp.ErrProjectEntropyImport) {
-		t.Errorf("import of a project-entropy share: err = %v, want %v", err, shareapp.ErrProjectEntropyImport)
+	if !errors.Is(err, domainErrors.ErrProjectEntropyImport) {
+		t.Errorf("import of a project-entropy share: err = %v, want %v", err, domainErrors.ErrProjectEntropyImport)
 	}
 	if n := apps.ShareCount(t, p); n != 0 {
 		t.Errorf("imported project share stored: %d rows", n)
@@ -318,7 +316,7 @@ func TestEncryptionKeyRotation_LegacyWithoutSharesRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
-	storedPart, _, err := sssrec.NewSSSReconstructionStrategy().Split(key)
+	storedPart, _, err := project.SplitKey(key)
 	if err != nil {
 		t.Fatalf("split: %v", err)
 	}
@@ -326,8 +324,8 @@ func TestEncryptionKeyRotation_LegacyWithoutSharesRefused(t *testing.T) {
 
 	_, err = apps.Project.PrepareEncryptionKeyRotation(ProjectContext(p), someonesPart)
 
-	if !errors.Is(err, projectapp.ErrUnverifiableEncryptionKey) {
-		t.Errorf("prepare on a legacy project without shares: err = %v, want %v", err, projectapp.ErrUnverifiableEncryptionKey)
+	if !errors.Is(err, domainErrors.ErrUnverifiableEncryptionKey) {
+		t.Errorf("prepare on a legacy project without shares: err = %v, want %v", err, domainErrors.ErrUnverifiableEncryptionKey)
 	}
 	var check *string
 	apps.DB.Raw(`SELECT key_check FROM shld_encryption_parts WHERE project_id = ?`, p.ID).Scan(&check)
@@ -339,8 +337,8 @@ func TestEncryptionKeyRotation_LegacyWithoutSharesRefused(t *testing.T) {
 func TestEncryptionKeyRotation_CommitWithoutPrepareSamePartTwice(t *testing.T) {
 	apps := New(t)
 	p, part := apps.SeedEncryptedProject(t)
-	if _, err := apps.Project.CommitEncryptionKeyRotation(ProjectContext(p), part, part); !errors.Is(err, projectapp.ErrNoPendingRotation) {
-		t.Errorf("commit with the current part as both parts: err = %v, want %v", err, projectapp.ErrNoPendingRotation)
+	if _, err := apps.Project.CommitEncryptionKeyRotation(ProjectContext(p), part, part); !errors.Is(err, domainErrors.ErrNoPendingRotation) {
+		t.Errorf("commit with the current part as both parts: err = %v, want %v", err, domainErrors.ErrNoPendingRotation)
 	}
 }
 
@@ -358,8 +356,8 @@ func TestEncryptionKeyRotation_CorruptShareIsInternal(t *testing.T) {
 
 	_, err = apps.Project.CommitEncryptionKeyRotation(ProjectContext(p), part, newPart)
 
-	if !errors.Is(err, projectapp.ErrInternal) {
-		t.Errorf("commit with a corrupt share: err = %v, want %v", err, projectapp.ErrInternal)
+	if domainErrors.Public(err) != domainErrors.ErrInternal {
+		t.Errorf("commit with a corrupt share: err = %v, want %v", err, domainErrors.ErrInternal)
 	}
 	if got, err := apps.secret(t, p, part); err != nil || got != "wallet" {
 		t.Errorf("share after failed commit = %q, %v; want it unchanged under the old part", got, err)
@@ -379,7 +377,7 @@ func TestEncryptionKeyRotation_ReencryptsSoftDeletedShares(t *testing.T) {
 
 	var stored string
 	apps.DB.Raw(`SELECT part FROM shld_encryption_parts WHERE project_id = ?`, p.ID).Scan(&stored)
-	key, err := sssrec.NewSSSReconstructionStrategy().Reconstruct(project.StoredPart(stored), project.ProjectPart(newPart))
+	key, err := project.ReconstructKey(project.StoredPart(stored), project.ProjectPart(newPart))
 	if err != nil {
 		t.Fatalf("reconstruct: %v", err)
 	}
