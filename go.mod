@@ -15,7 +15,7 @@ require (
 	github.com/prometheus/client_golang v1.20.5
 	github.com/resend/resend-go/v3 v3.7.0
 	github.com/rs/cors v1.11.1
-	github.com/smsapi/smsapi-go v0.0.0-20250114133301-1aa5a5466a36
+	github.com/smsapi/smsapi-go v1.5.0
 	github.com/spf13/cobra v1.8.1
 	github.com/stretchr/testify v1.12.1
 	go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux v0.69.0
