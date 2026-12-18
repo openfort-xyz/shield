@@ -256,7 +256,7 @@ func (r *repository) GetSharesEncryptionForProjectAndReferences(ctx context.Cont
 func (r *repository) GetSharesEncryptionForProjectAndExternalUserIDs(ctx context.Context, projectID string, userIDs []string, reference *string) (map[string]share.RecoveryInfo, error) {
 	filter := r.db.Where("shld_users.project_id = ?", projectID)
 	if reference != nil {
-		filter = filter.Where("shld_shares.reference = ?", *reference)
+		filter = filter.Where(normalizedReference+" = ?", shareReference(reference))
 	}
 	return r.recoveryInfo(ctx, userIDs, "shld_external_users.external_user_id", filter)
 }
