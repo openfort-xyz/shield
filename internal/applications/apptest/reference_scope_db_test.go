@@ -271,3 +271,34 @@ func TestExportShare_NormalizesLegacyReferencesAndRejectsAmbiguousOwners(t *test
 		t.Fatalf("deleted share made export ambiguous: %v", err)
 	}
 }
+
+func TestGetSharesEncryptionForUsers_DefaultReferenceMatchesLegacyShares(t *testing.T) {
+	apps := New(t)
+	p := dbtest.SeedProject(t, apps.DB, "", false)
+	for externalUserID, reference := range map[string]any{
+		"null-reference":    nil,
+		"empty-reference":   "",
+		"default-reference": share.DefaultReference,
+		"signer-reference":  "sig_" + uuid.NewString(),
+	} {
+		userID := addUser(t, apps, p.ID)
+		linkIdentity(t, apps, p.ID, userID, "OPENFORT", externalUserID)
+		dbtest.Exec(t, apps.DB, `INSERT INTO shld_shares (id, data, user_id, reference, entropy, storage_method_id) VALUES (?, 'share', ?, ?, 'none', 0)`,
+			uuid.NewString(), userID, reference)
+	}
+
+	reference := share.DefaultReference
+	got, err := apps.Share.GetSharesEncryptionForUsers(UserContext(p),
+		[]string{"null-reference", "empty-reference", "default-reference", "signer-reference"}, &reference)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, externalUserID := range []string{"null-reference", "empty-reference", "default-reference"} {
+		if _, ok := got[externalUserID]; !ok {
+			t.Errorf("no recovery info for the %s share", externalUserID)
+		}
+	}
+	if _, ok := got["signer-reference"]; ok {
+		t.Error("a share with its own reference matched the default reference")
+	}
+}
